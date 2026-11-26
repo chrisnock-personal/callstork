@@ -156,6 +156,17 @@ of the fake ones, with a real SDP offer and an RTP check. Setup, the PBX
 dialplan and removal: [`docs/real-pbx.md`](../docs/real-pbx.md).
 `tools/ladder.py` draws any call from a `tcpdump -A` capture.
 
+## Against the callstork binary
+
+`run_leaf_suite.sh` runs the same scenarios against the Go program with
+`tests/leaf-lab.yaml` (the reference's rules and pools), a fresh process per
+scenario, and real hooks: restart kills and restarts the binary, reload sends
+SIGHUP. `LEAF_MODE=double` moves the LAN socket to 6061 for the RFC 5658 pair.
+By default each scenario runs in its own network namespace (`unshare -rn`), so
+the loopback is a normal one even under WSL2; `LEAF_NET=host` uses the host's
+(CI does). `SCENARIOS="a b"` runs a subset; `LEAF_TRACE=1` puts every SIP
+message in `<scenario>.leaf.log`.
+
 ## Limitations
 
 - UDP/IPv4 only; no TCP, TLS, RTP or media checks.
