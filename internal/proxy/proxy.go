@@ -27,6 +27,7 @@ const (
 type Proxy struct {
 	rt    atomic.Pointer[Runtime]
 	state *State
+	late  *abandoned // branches we gave up on, to swallow their late 2xx
 	log   *slog.Logger
 
 	ua          *sipgo.UserAgent
@@ -46,7 +47,7 @@ type side struct {
 
 // New builds a proxy for a runtime. Nothing listens until Run.
 func New(rt *Runtime, log *slog.Logger) (*Proxy, error) {
-	p := &Proxy{state: NewState(), log: log}
+	p := &Proxy{state: NewState(), late: newAbandoned(), log: log}
 	p.rt.Store(rt)
 	ua, err := sipgo.NewUA(
 		sipgo.WithUserAgent("CallStork"),
@@ -393,10 +394,17 @@ func (p *Proxy) relay(req *sip.Request, tx sip.ServerTransaction) {
 
 // onUnhandledResponse relays a response no transaction matches, statelessly
 // along the Via: a 2xx retransmission after the client transaction ended
-// (RFC 6026 makes the proxy pass these on).
+// (RFC 6026 makes the proxy pass these on). An answer on an abandoned branch
+// is the exception: it is ACKed and BYEd, never sent to the caller.
 func (p *Proxy) onUnhandledResponse(res *sip.Response) {
 	v := res.Via()
 	if v == nil {
+		return
+	}
+	if e, fresh := p.late.claim(viaBranch(v)); e != nil {
+		if fresh {
+			p.late2xx(e, res)
+		}
 		return
 	}
 	port := v.Port
@@ -539,6 +547,22 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		}
 	})
 
+	// Once the call has chosen another outcome, this leg is abandoned. A 2xx
+	// that still arrives must be ACKed and BYEd by us, not relayed. The client
+	// transaction is terminated as soon as we no longer need its responses:
+	// a completed sipgo INVITE transaction would otherwise swallow a late 2xx
+	// (RFC 6026 leaves that to the TU), and no hook or relay would see it.
+	abandoned := false
+	mark := func(terminate bool) {
+		if !abandoned {
+			abandoned = true
+			c.p.late.mark(viaBranch(out.Via()), out, s)
+			if terminate {
+				ctx.Terminate()
+			}
+		}
+	}
+
 	attemptT := time.NewTimer(attemptTimeout)
 	defer attemptT.Stop()
 	remaining := deadline - time.Since(c.start)
@@ -555,7 +579,10 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 
 	for {
 		select {
-		case res := <-ctx.Responses():
+		case res, ok := <-ctx.Responses():
+			if !ok || res == nil {
+				return done
+			}
 			attemptT.Stop()
 			code := int(res.StatusCode)
 			switch {
@@ -564,6 +591,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 				if cancelPending {
 					cancelPending = false
 					sendCancel()
+					ctx.Terminate() // the caller already has its 487
 				}
 				if code >= 180 && !c.canceled {
 					if !c.ringing {
@@ -574,10 +602,17 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 					_ = c.tx.Respond(stripVia(res))
 				}
 			case code < 300:
+				if abandoned || c.canceled {
+					// The caller already has a final response (487, 503, or
+					// another member's answer): this is a late answer.
+					c.p.handleLate2xx(s, res, out)
+					return done
+				}
 				c.p.state.CallStarted(callID(c.req), m.Key)
 				_ = c.tx.Respond(stripVia(res))
 				return done
 			default:
+				mark(true)
 				if c.canceled {
 					return done // the caller already has its 487
 				}
@@ -590,6 +625,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 
 		case <-ctx.Done():
 			// Timer B or a transport error, with no final response.
+			mark(true)
 			if c.canceled {
 				return done
 			}
@@ -602,6 +638,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		case <-attemptT.C:
 			// Not even a 100 Trying: abandon quietly (no CANCEL before a
 			// provisional, RFC 3261 §9.1) and try the next member.
+			mark(true)
 			ctx.Terminate()
 			if c.canceled {
 				return done
@@ -614,6 +651,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 
 		case <-deadlineT.C:
 			// No 18x within the setup deadline: end the call here.
+			mark(true)
 			if provisional {
 				sendCancel()
 			} else {
@@ -623,6 +661,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			return done
 
 		case <-ringT:
+			mark(true)
 			sendCancel()
 			respond(c.tx, c.req, 408, "Request Timeout")
 			return done
@@ -631,6 +670,10 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			// The caller cancelled; the server transaction has already
 			// answered the CANCEL and sent 487. Stop this attempt and don't
 			// start another.
+			// With a provisional, the CANCEL goes out now and the INVITE
+			// transaction can be terminated. Before one, keep it alive just
+			// long enough to send the pending CANCEL when a 1xx arrives.
+			mark(provisional)
 			cancelled = nil
 			c.canceled = true
 			if provisional {

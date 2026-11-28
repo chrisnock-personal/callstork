@@ -174,6 +174,8 @@ message in `<scenario>.leaf.log`.
   behaviour these scenarios need.
 - Restarts and reloads need hook commands; without them those scenarios SKIP.
 - The harness asserts observable UAC/PBX outcomes. ACK absorption for a
-  stateful final shows up as `final_count: 1`; for a stateless local reply
-  (404, 483, 513) and for a late 2xx it must still be confirmed by reading the
-  trace (and, for wire fidelity, against `tcpdump`).
+  stateful final shows up as `final_count: 1`; a late 2xx must not reach the
+  caller, and the scenarios that expect `pbx_received` check that the leaf sent
+  its own `ACK-2xx` and `BYE`. For stateless local replies (404, 483, 513) the
+  ACK must still be confirmed by reading the trace (and, for wire fidelity,
+  against `tcpdump`).
