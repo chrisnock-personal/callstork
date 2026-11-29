@@ -1,0 +1,31 @@
+# Table-driven number tests for config/example.yaml:
+#   callstork test --numbers tests/numbers.yaml config/example.yaml
+# A row's expected_rule and expected_request_uri are compared with the same
+# dry run that `callstork test <config> <number>` prints. An empty
+# expected_rule asserts that no rule matches.
+numbers:
+  - number: '447700900999'
+    peer: lab-uac
+    expected_rule: lab-failover
+    expected_request_uri: 'sip:07700900999@127.0.0.1:5071'
+
+  - number: '447700900123'
+    peer: lab-uac
+    expected_rule: test-line
+    expected_request_uri: 'sip:127.0.0.1:5072'
+
+  - number: '447700900456'
+    peer: lab-uac
+    expected_rule: inbound-dids
+    expected_request_uri: 'sip:07700900456@127.0.0.1:5071'
+
+  # itsp uses match_field: to_user, so the DID is read from To, not the RURI.
+  - number: '1000'
+    peer: itsp
+    to_user: '+447700900123'
+    expected_rule: test-line
+    expected_request_uri: 'sip:127.0.0.1:5072'
+
+  - number: '1234'
+    peer: lab-uac
+    expected_rule: ''

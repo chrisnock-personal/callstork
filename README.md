@@ -59,8 +59,7 @@ docs/
 
 - A Kamailio reference config covering matching, dispatch, serial failover,
   `Record-Route`, loose routing, local responses and health probing.
-- A config contract that the future `callstork check` / `callstork test` commands
-  will consume.
+- A config contract that `callstork check` and `callstork test` consume.
 - A stdlib-only Python harness that stands up two controllable fake PBX UASs
   and a UAC, captures verbatim, timestamped SIP traces, and asserts the observable outcome of a scenario, including the
   Request-URI every fake PBX receives.
@@ -96,7 +95,26 @@ is `0.0.0.0`, set `advertise` to the IP to put in Via and Record-Route.
 ```sh
 ./callstork run tests/leaf-lab.yaml          # the lab config the wire tests use
 LEAF_MODE=double tests/run_leaf_suite.sh     # every scenario against the binary
-``` Without a local Go:
+```
+
+`callstork test` shows what a config does without a real PBX. With a number it
+is a packet-free dry run: it names the peer and normalised number, explains
+every rule in file order (including why earlier and later ones did not win),
+and prints the rewritten Request-URI, pool and member order. `--numbers` runs
+a side file of `number → expected rule / Request-URI` cases, for CI. With
+`--scenarios` it starts a fresh leaf for each JSON wire scenario and reports
+PASS/FAIL/SKIP; the Python harness supplies the fake caller and PBXs, and the
+restart/reload hooks are wired up.
+
+```sh
+./callstork test --peer lab-uac config/example.yaml 447700900999
+./callstork test --numbers tests/numbers.yaml config/example.yaml
+./callstork test --scenarios tests/scenarios tests/leaf-lab.yaml
+./callstork test --scenarios tests/scenarios --lan-port 6061 \
+  --out out/test-double tests/leaf-lab.yaml   # RFC 5658 pair
+```
+
+Without a local Go:
 `podman run --rm -v "$PWD:/src:Z" -w /src golang:1.26-alpine go test ./...`.
 
 ## Quick start

@@ -43,6 +43,17 @@ jobs:
           go-version-file: go.mod
       - name: Wire scenarios against the binary (${{ matrix.mode }} Record-Route)
         run: LEAF_NET=host LEAF_MODE=${{ matrix.mode }} tests/run_leaf_suite.sh out/leaf-${{ matrix.mode }}
+      - name: Build for callstork test
+        run: CGO_ENABLED=0 go build -o callstork ./cmd/callstork
+      - name: callstork test --scenarios (${{ matrix.mode }} Record-Route)
+        run: |
+          mode=${{ matrix.mode }}
+          extra=""
+          if [ "$mode" = double ]; then extra="--lan-port 6061"; fi
+          ./callstork test $extra --scenarios tests/scenarios \
+            --out "out/test-${mode}" tests/leaf-lab.yaml
+      - name: callstork test --numbers
+        run: ./callstork test --numbers tests/numbers.yaml config/example.yaml
       - name: Keep the traces and leaf logs
         if: always()
         uses: actions/upload-artifact@v7

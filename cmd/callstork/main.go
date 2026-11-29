@@ -16,6 +16,7 @@ import (
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
+	"github.com/chrisnock-personal/callstork/internal/testcmd"
 	"github.com/emiago/sipgo/sip"
 )
 
@@ -24,6 +25,11 @@ var version = "dev"
 
 const usage = `Usage:
   callstork check [--json] [--strict] <config.yaml>
+  callstork test [--peer name|--from addr] [--to-host host] [--from-user user]
+                 [--to-user user] <config.yaml> <number>
+  callstork test [--numbers file.yaml] <config.yaml>
+  callstork test [--scenarios dir] [--harness path] [--out dir]
+                 [--lan-port port] [--binary path] <config.yaml>
   callstork run [--trace] <config.yaml>
   callstork version
 
@@ -31,6 +37,13 @@ check validates a config file and reports every problem as
 file:line:column: severity: message. Exit status: 0 when there are no errors
 (warnings allowed), 1 when there are errors (or warnings with --strict),
 2 when the file can't be read or the command is wrong.
+
+test with a number is a packet-free dry run: it explains every rule, the
+normalised number, the rewritten Request-URI, the pool and member order. With
+--numbers it runs a YAML table of number -> expected rule / Request-URI cases.
+With --scenarios it starts the binary for each JSON wire scenario and reports
+PASS/FAIL/SKIP, including the restart and reload hooks. Exit status: 0 on
+success, 1 on a failed test, 2 on bad flags or a file that can't be read.
 
 run starts the proxy. It refuses a config with errors. SIGHUP reloads the
 config (rules, peers, pools) without dropping calls; SIGINT or SIGTERM stops
@@ -49,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "check":
 		return check(args[1:], stdout, stderr)
+	case "test":
+		return test(args[1:], stdout, stderr)
 	case "run":
 		return serve(args[1:], stderr)
 	case "version", "--version":
@@ -121,6 +136,96 @@ func check(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// test is the dry run, the number table and the wire-suite runner.
+func test(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	peer := fs.String("peer", "", "choose a peer by name")
+	fromIP := fs.String("from", "", "choose a peer by caller IP or host:port")
+	toHost := fs.String("to-host", "", "host in the To header")
+	fromUser := fs.String("from-user", "", "user in the From header")
+	toUser := fs.String("to-user", "", "user in the To header (match_field: to_user)")
+	numbers := fs.String("numbers", "", "run a YAML table of number cases")
+	scenarios := fs.String("scenarios", "", "run the JSON wire scenarios in this directory")
+	harness := fs.String("harness", "", "path to run_scenario.py (default: beside --scenarios)")
+	outDir := fs.String("out", "out/callstork-test", "directory for wire traces and leaf logs")
+	lanPort := fs.Int("lan-port", 0, "override listen.lan.port (use 6061 for double Record-Route)")
+	binary := fs.String("binary", "", "callstork binary to test (default: this executable)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	configPath := fs.Arg(0)
+	modes := 0
+	if fs.NArg() == 2 {
+		modes++
+	}
+	if *numbers != "" {
+		modes++
+	}
+	if *scenarios != "" {
+		modes++
+	}
+	if modes != 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+
+	switch {
+	case fs.NArg() == 2:
+		rt, err := testcmd.CompileForTest(configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		decision, err := testcmd.Decide(rt, testcmd.Options{
+			Number: fs.Arg(1), Peer: *peer, From: *fromIP, ToHost: *toHost,
+			FromUser: *fromUser, ToUser: *toUser,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		decision.Write(stdout)
+		return 0
+
+	case *numbers != "":
+		rt, err := testcmd.CompileForTest(configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		cases, err := testcmd.ReadNumbers(*numbers)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 2
+		}
+		if err := testcmd.CheckNumbers(rt, cases, stdout); err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		return 0
+
+	default:
+		dir := *outDir
+		if dir == "" {
+			dir = "out/callstork-test"
+		}
+		err := testcmd.RunScenarios(testcmd.ScenarioOptions{
+			Config: configPath, Scenarios: *scenarios, Harness: *harness,
+			Out: dir, Binary: *binary, LANPort: *lanPort,
+		}, stdout)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 }
 
 // load reads, checks and compiles a config, printing any problems.

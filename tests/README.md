@@ -167,6 +167,11 @@ the loopback is a normal one even under WSL2; `LEAF_NET=host` uses the host's
 (CI does). `SCENARIOS="a b"` runs a subset; `LEAF_TRACE=1` puts every SIP
 message in `<scenario>.leaf.log`.
 
+`callstork test --scenarios tests/scenarios <config>` runs the same suite
+through the binary itself, including the restart/reload hooks; add
+`--lan-port 6061` for double Record-Route. `--out` selects where the traces
+and leaf logs go (default `out/callstork-test`).
+
 ## Limitations
 
 - UDP/IPv4 only; no TCP, TLS, RTP or media checks.
