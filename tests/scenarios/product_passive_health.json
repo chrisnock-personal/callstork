@@ -1,0 +1,24 @@
+{
+  "name": "product_passive_health",
+  "description": "A 5xx marks a member down for cool_down, so the next call skips it without an OPTIONS probe.",
+  "product_only": true,
+  "duration": 5,
+  "uac": {
+    "number": "447700900555"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_500" },
+    "b": { "behavior": "answer_200" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" },
+    { "at": 2, "action": "invite_again" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a", "b"],
+    "pbx_invites": { "a": 1, "b": 2 },
+    "ruri_user": "passive",
+    "dialog": true
+  }
+}

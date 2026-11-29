@@ -178,11 +178,24 @@ Two things to know when pointing it at FreePBX:
   and the leaf may relay a duplicate final at once), so calls still work, but
   duplicate counts in traces come from the network, not the leaf.
 
-## Known deviations to reconcile in Phase 1
+## Known reference-only deviations (reconciled in the product)
 
-- The per-peer `match_field` is encoded in the address-list group id, not as a
-  named field.
+These are not bugs in the reference config: they are features the product
+implements and the Kamailio reference deliberately does not. The wire scenarios
+that need them are marked `product_only` and `run_ref_suite.sh` skips them.
+
+- The per-peer `match_field` is encoded in the address-list group id
+  (1 = Request-URI user, 2 = To), not as a named field. The product reads
+  `match_field: request_uri_user | to_user` directly.
 - Health `accept: [200]` is implicit: dispatcher treats any final OPTIONS reply
-  as up unless configured otherwise.
+  as up unless configured otherwise. The product applies the configured accept
+  set.
 - `rewrite.remove_headers` and PAI policy are not implemented; v1 does not
-  rewrite caller ID anyway.
+  rewrite caller ID anyway. The product strips the named headers it is given.
+- Dispatcher implements only `first-available` (algorithm 8) and `least-calls`
+  (algorithm 10); the product also implements `round-robin` and `weighted`.
+- The reference failure route does not call `ds_mark_dst()`, so a 5xx, timeout
+  or transport failure does not take a member out of service before the next
+  probe. The product's `health.passive` does, for `cool_down`.
+- The reference rules do not use the optional `to_host` / `from_user` terms; the
+  product matcher applies them whenever they are present.

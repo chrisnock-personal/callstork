@@ -392,6 +392,7 @@ class Uac(SipEndpoint):
         max_forwards: int = 70,
         body: str = SDP,
         auto_ack: bool = True,
+        extra_headers: Optional[Iterable[tuple[str, str]]] = None,
     ) -> None:
         super().__init__(harness, name, host, port)
         self.number = number
@@ -402,6 +403,7 @@ class Uac(SipEndpoint):
         self.max_forwards = max_forwards
         self.body = body
         self.auto_ack = auto_ack
+        self.extra_headers = [tuple(h) for h in extra_headers or []]
         self.call_id = f"{new_tag()}@{host}"
         self.from_tag = new_tag()
         self.branch = "z9hG4bK" + new_tag()
@@ -450,12 +452,31 @@ class Uac(SipEndpoint):
         headers.append(("Content-Type", "application/sdp"))
         if extra_headers:
             headers.extend(extra_headers)
+        if self.extra_headers:
+            headers.extend(self.extra_headers)
         self.invite_message = build_message(
             f"INVITE sip:{self.number}@{addr_str(self.leaf)} SIP/2.0",
             headers,
             self.body,
         )
         self.send(self.invite_message, self.leaf)
+
+    def reset_for_next_call(self) -> None:
+        """Forget one completed call so a scenario can send another INVITE."""
+        self.call_id = f"{new_tag()}@127.0.0.1"
+        self.from_tag = new_tag()
+        self.branch = "z9hG4bK" + new_tag()
+        self.invite_message = None
+        self.responses = []
+        self.final_status = None
+        self.final_at = None
+        self.final_count = 0
+        self.final_to = None
+        self.final_headers = []
+        self.dialog_responses = {}
+        self.dialog = None
+        self.cancelled = False
+        self.acked_2xx = False
 
     def retransmit_invite(self) -> None:
         if self.invite_message is not None:
@@ -645,6 +666,8 @@ class FakePbx(SipEndpoint):
         self.invites_received: list[str] = []
         # (Request-URI, in_dialog) for every new INVITE transaction received.
         self.invite_uris: list[tuple[str, bool]] = []
+        # Header pairs of each initial INVITE, for header-rewrite checks.
+        self.invite_headers: list[list[tuple[str, str]]] = []
         # Methods of every other request received (BYE, OPTIONS, ...), and
         # "re-INVITE" for in-dialog INVITEs.
         self.requests_received: list[str] = []
@@ -750,6 +773,8 @@ class FakePbx(SipEndpoint):
                 return
             self.invites_received.append(message.call_id)
             self.invite_uris.append((message.uri, bool(message.to_tag)))
+            if not message.to_tag:
+                self.invite_headers.append(list(message.headers))
             if message.to_tag:
                 self.requests_received.append("re-INVITE")
             transaction = {

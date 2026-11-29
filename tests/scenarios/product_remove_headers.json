@@ -1,0 +1,32 @@
+{
+  "name": "product_remove_headers",
+  "description": "rewrite.remove_headers strips P-Asserted-Identity while keeping other headers and adding the rule header.",
+  "product_only": true,
+  "duration": 3,
+  "uac": {
+    "number": "447700900666",
+    "extra_headers": {
+      "P-Asserted-Identity": "<sip:1000@127.0.0.1>",
+      "X-Test-Keep": "kept"
+    }
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200" },
+    "b": { "behavior": "answer_200" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a"],
+    "pbx_headers": {
+      "a": {
+        "absent": ["P-Asserted-Identity"],
+        "values": { "X-Inbound-Rule": "header-rule", "X-Test-Keep": "kept" }
+      }
+    },
+    "ruri_user": "header",
+    "dialog": true
+  }
+}

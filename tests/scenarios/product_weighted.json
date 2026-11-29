@@ -1,0 +1,26 @@
+{
+  "name": "product_weighted",
+  "description": "The weighted strategy gives a 3:1 member pool three out of four first choices.",
+  "product_only": true,
+  "duration": 9,
+  "uac": {
+    "number": "447700900888"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200" },
+    "b": { "behavior": "answer_200" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" },
+    { "at": 2, "action": "invite_again" },
+    { "at": 4, "action": "invite_again" },
+    { "at": 6, "action": "invite_again" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a", "b"],
+    "pbx_invites": { "a": 3, "b": 1 },
+    "ruri_user": "weighted",
+    "dialog": true
+  }
+}
