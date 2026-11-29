@@ -1,0 +1,32 @@
+# Wire config for the transport scenarios. The peer face is TCP, the LAN face
+# is UDP on the same address: the leaf must insert the RFC 5658 Record-Route
+# pair and send to the PBX over TCP.
+version: 1
+
+defaults:
+  attempt_timeout: 2s
+  setup_deadline: 8s
+
+listen:
+  peer: { address: 127.0.0.1, port: 6060, transport: tcp }
+  lan:  { address: 127.0.0.1, port: 6060, transport: udp }
+
+peers:
+  - name: lab-uac
+    allow: [127.0.0.0/8]
+    match_field: request_uri_user
+
+rules:
+  - name: tcp-did
+    match: { methods: [INVITE], number: '^44(7700900999)$' }
+    action:
+      pool: tcp-pool
+      rewrite:
+        request_uri: 'sip:0${1}@${selected_host}:${selected_port}'
+
+pools:
+  tcp-pool:
+    strategy: first-available
+    members:
+      - uri: 'sip:127.0.0.1:5071;transport=tcp'
+      - uri: 'sip:127.0.0.1:5072;transport=tcp'

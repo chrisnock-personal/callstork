@@ -84,6 +84,9 @@ type Socket struct {
 	// Advertise is the address written into Via and Record-Route, needed
 	// when Address is 0.0.0.0 (or behind NAT).
 	Advertise Val[string]
+	Transport Val[string]
+	CertFile  Val[string]
+	KeyFile   Val[string]
 }
 
 type Peer struct {
@@ -350,6 +353,9 @@ func (p *parser) socket(n *yaml.Node, path string) Socket {
 		"address":   func(v *yaml.Node, sub string) { s.Address = p.str(v, sub) },
 		"port":      func(v *yaml.Node, sub string) { s.Port = p.integer(v, sub) },
 		"advertise": func(v *yaml.Node, sub string) { s.Advertise = p.str(v, sub) },
+		"transport": func(v *yaml.Node, sub string) { s.Transport = p.str(v, sub) },
+		"cert_file": func(v *yaml.Node, sub string) { s.CertFile = p.str(v, sub) },
+		"key_file":  func(v *yaml.Node, sub string) { s.KeyFile = p.str(v, sub) },
 	})
 	return s
 }

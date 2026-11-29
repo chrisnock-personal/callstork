@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,16 +52,25 @@ func RunScenarios(o ScenarioOptions, out io.Writer) error {
 	}
 
 	addr := cfg.Listen.Peer.Address.V
-	if addr == "" || strings.HasPrefix(addr, "0.0.0.0") || strings.HasPrefix(addr, "::") {
+	if ip, err := netip.ParseAddr(addr); err == nil && ip.IsUnspecified() {
 		addr = cfg.Listen.Peer.Advertise.V
 	}
-	if addr == "" || addr == "0.0.0.0" || addr == "::" {
-		return fmt.Errorf("listen.peer.address must name a reachable IP; set listen.peer.advertise if it is 0.0.0.0")
+	if addr == "" {
+		return fmt.Errorf("listen.peer.address must name a reachable IP; set listen.peer.advertise if it is unspecified")
 	}
 	leaf := netJoin(addr, cfg.Listen.Peer.Port.V)
+	peerTransport := strings.ToLower(cfg.Listen.Peer.Transport.V)
+	if peerTransport == "" {
+		peerTransport = "udp"
+	}
+	lanTransport := strings.ToLower(cfg.Listen.LAN.Transport.V)
+	if lanTransport == "" {
+		lanTransport = "udp"
+	}
 	rr := 1
 	if cfg.Listen.LAN.Address.V != cfg.Listen.Peer.Address.V ||
-		cfg.Listen.LAN.Port.V != cfg.Listen.Peer.Port.V || o.LANPort != 0 {
+		cfg.Listen.LAN.Port.V != cfg.Listen.Peer.Port.V ||
+		peerTransport != lanTransport || o.LANPort != 0 {
 		rr = 2
 	}
 	runConfig := o.Config
@@ -274,7 +285,7 @@ func shellQuote(s string) string {
 }
 
 func netJoin(host string, port int) string {
-	return host + ":" + strconv.Itoa(port)
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // withLANPort writes a copy of the config with the LAN port overridden, so a

@@ -91,6 +91,7 @@ func dialogRequest(method sip.RequestMethod, res *sip.Response, inv *sip.Request
 	}
 	req := sip.NewRequest(method, uri)
 	req.SetDestination(dest)
+	req.SetTransport(inv.Transport())
 	seq := uint32(1)
 	if cs := res.CSeq(); cs != nil {
 		seq = cs.SeqNo

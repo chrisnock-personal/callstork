@@ -225,11 +225,16 @@ func (pr *prober) probe(ctx context.Context, pool *Pool, m *Member) bool {
 	}
 	req := sip.NewRequest(sip.OPTIONS, uri)
 	req.SetDestination(m.Key)
+	req.SetTransport(m.Transport)
 	laddr := pr.laddr
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	res, err := pr.client.Do(ctx, req, sipgo.ClientRequestBuild, func(_ *sipgo.Client, r *sip.Request) error {
-		r.Laddr = laddr
+		if sip.IsReliable(r.Transport()) {
+			r.Laddr = sip.Addr{}
+		} else {
+			r.Laddr = laddr
+		}
 		return nil
 	})
 	if err != nil {

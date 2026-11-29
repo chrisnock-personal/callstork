@@ -103,8 +103,33 @@ func (k *checker) listen() {
 		} else if s.sock.Port.V < 1 || s.sock.Port.V > 65535 {
 			k.errf(s.sock.Port.Pos, path+".port", "listen.%s.port must be 1 to 65535, not %d", s.name, s.sock.Port.V)
 		}
+		transport := "udp"
+		if s.sock.Transport.Set {
+			transport = strings.ToLower(s.sock.Transport.V)
+			if !listenTransports[transport] {
+				k.errf(s.sock.Transport.Pos, path+".transport",
+					"listen.%s.transport %q must be udp, tcp or tls", s.name, s.sock.Transport.V)
+			}
+		}
+		if transport == "tls" {
+			if !s.sock.CertFile.Set || s.sock.CertFile.V == "" {
+				k.errf(s.sock.Pos, path+".cert_file", "listen.%s.transport tls needs cert_file", s.name)
+			}
+			if !s.sock.KeyFile.Set || s.sock.KeyFile.V == "" {
+				k.errf(s.sock.Pos, path+".key_file", "listen.%s.transport tls needs key_file", s.name)
+			}
+		} else {
+			if s.sock.CertFile.Set {
+				k.errf(s.sock.CertFile.Pos, path+".cert_file", "cert_file is only used by transport tls")
+			}
+			if s.sock.KeyFile.Set {
+				k.errf(s.sock.KeyFile.Pos, path+".key_file", "key_file is only used by transport tls")
+			}
+		}
 	}
 }
+
+var listenTransports = map[string]bool{"udp": true, "tcp": true, "tls": true}
 
 var matchFields = map[string]bool{"request_uri_user": true, "to_user": true}
 
@@ -474,8 +499,20 @@ func (k *checker) sipURI(v Val[string], path, what string, vars map[string]strin
 			reason = err.Error()
 		}
 		k.errf(v.Pos, path, "%s %q is not a valid SIP URI: %s", what, v.V, reason)
+		return
+	}
+	if tr, ok := u.UriParams.Get("transport"); ok {
+		tr = strings.ToLower(tr)
+		if !uriTransports[tr] {
+			k.errf(v.Pos, path, "%s %q: transport must be udp, tcp or tls", what, v.V)
+		}
+		if strings.EqualFold(u.Scheme, "sips") && tr != "tls" {
+			k.errf(v.Pos, path, "%s %q: a sips: URI must use transport=tls", what, v.V)
+		}
 	}
 }
+
+var uriTransports = map[string]bool{"udp": true, "tcp": true, "tls": true}
 
 // methodSet returns the methods a rule matches; nil means every method.
 func methodSet(r Rule) map[string]bool {

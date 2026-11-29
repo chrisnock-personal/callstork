@@ -1,0 +1,24 @@
+{
+  "name": "ipv6_udp",
+  "description": "IPv6 UDP caller, leaf and PBXs; the rewritten Request-URI keeps the bracketed IPv6 host.",
+  "product_only": true,
+  "duration": 3,
+  "uac": {
+    "number": "447700900999",
+    "host": "::1"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200", "host": "::1" },
+    "b": { "behavior": "answer_200", "host": "::1" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a"],
+    "dialog": true,
+    "record_routes": 1,
+    "ruri_user": "07700900999"
+  }
+}

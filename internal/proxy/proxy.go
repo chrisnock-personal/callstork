@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -21,6 +23,8 @@ const (
 	maxUDPMessage = 1300
 	// Timer C (> 3 min): how long a ringing attempt may go unanswered.
 	ringingTimeout = 3 * time.Minute
+	// RFC 5626 §3.5: a double CRLF on a connected transport is a keep-alive.
+	keepAliveInterval = 30 * time.Second
 )
 
 // Proxy is one running leaf.
@@ -33,6 +37,7 @@ type Proxy struct {
 	ua          *sipgo.UserAgent
 	srv         *sipgo.Server
 	peer, lan   side
+	tlsCfg      *tls.Config
 	ctx         context.Context
 	probeMu     sync.Mutex
 	probeCancel context.CancelFunc
@@ -49,12 +54,22 @@ type side struct {
 func New(rt *Runtime, log *slog.Logger) (*Proxy, error) {
 	p := &Proxy{state: NewState(), late: newAbandoned(), log: log}
 	p.rt.Store(rt)
-	ua, err := sipgo.NewUA(
+	tlsCfg, err := tlsConfig(rt)
+	if err != nil {
+		return nil, err
+	}
+	p.tlsCfg = tlsCfg
+	opts := []sipgo.UserAgentOption{
 		sipgo.WithUserAgent("CallStork"),
+		sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerConnectionReuse(true)),
 		sipgo.WithUserAgentTransactionLayerOptions(
 			sip.WithTransactionLayerUnhandledResponseHandler(p.onUnhandledResponse),
 		),
-	)
+	}
+	if tlsCfg != nil {
+		opts = append(opts, sipgo.WithUserAgenTLSConfig(tlsCfg))
+	}
+	ua, err := sipgo.NewUA(opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +98,31 @@ func New(rt *Runtime, log *slog.Logger) (*Proxy, error) {
 	return p, nil
 }
 
+// tlsConfig loads the certificate for the TLS sockets. sipgo's user agent has
+// one TLS configuration, so two TLS listeners must use the same pair; a mixed
+// TLS/UDP or TLS/TCP pair is fine.
+func tlsConfig(rt *Runtime) (*tls.Config, error) {
+	var sockets []Socket
+	for _, s := range []Socket{rt.Peer, rt.LAN} {
+		if s.Transport == "tls" {
+			sockets = append(sockets, s)
+		}
+	}
+	if len(sockets) == 0 {
+		return nil, nil
+	}
+	for _, s := range sockets[1:] {
+		if s.CertFile != sockets[0].CertFile || s.KeyFile != sockets[0].KeyFile {
+			return nil, errors.New("listen.peer and listen.lan are both tls: use the same cert_file and key_file")
+		}
+	}
+	cert, err := tls.LoadX509KeyPair(sockets[0].CertFile, sockets[0].KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("listen tls certificate: %w", err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+}
+
 func newSide(ua *sipgo.UserAgent, s Socket) (side, error) {
 	host, _, _ := net.SplitHostPort(s.Listen)
 	c, err := sipgo.NewClient(ua,
@@ -101,12 +141,24 @@ func (p *Proxy) Run(ctx context.Context) error {
 	p.ctx = ctx
 	rt := p.rt.Load()
 	errc := make(chan error, 2)
-	go func() { errc <- p.srv.ListenAndServe(ctx, "udp", rt.Peer.Listen) }()
-	if rt.DoubleRR && rt.LAN.Listen != rt.Peer.Listen {
-		go func() { errc <- p.srv.ListenAndServe(ctx, "udp", rt.LAN.Listen) }()
+	listeners := []Socket{rt.Peer}
+	if rt.LAN.Listen != rt.Peer.Listen || rt.LAN.Transport != rt.Peer.Transport {
+		listeners = append(listeners, rt.LAN)
+	}
+	for _, s := range listeners {
+		switch s.Transport {
+		case "tls":
+			go func(s Socket) { errc <- p.srv.ListenAndServeTLS(ctx, "tcp", s.Listen, p.tlsCfg) }(s)
+		case "tcp":
+			go func(s Socket) { errc <- p.srv.ListenAndServe(ctx, "tcp", s.Listen) }(s)
+		default:
+			go func(s Socket) { errc <- p.srv.ListenAndServe(ctx, "udp", s.Listen) }(s)
+		}
 	}
 	p.startProbes(rt)
-	p.log.Info("listening", "peer", rt.Peer.Listen, "lan", rt.LAN.Listen, "double_record_route", rt.DoubleRR)
+	p.startKeepAlives(ctx)
+	p.log.Info("listening", "peer", rt.Peer.Listen+"/"+rt.Peer.Transport,
+		"lan", rt.LAN.Listen+"/"+rt.LAN.Transport, "double_record_route", rt.DoubleRR)
 	select {
 	case <-ctx.Done():
 		p.ua.Close()
@@ -122,7 +174,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 func (p *Proxy) Reload(rt *Runtime) error {
 	old := p.rt.Load()
 	if rt.Peer != old.Peer || rt.LAN != old.LAN {
-		return errors.New("listen addresses changed: restart to apply them")
+		return errors.New("listen addresses or transports changed: restart to apply them")
 	}
 	p.rt.Store(rt)
 	p.startProbes(rt)
@@ -138,6 +190,60 @@ func (p *Proxy) startProbes(rt *Runtime) {
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.probeCancel = cancel
 	(&prober{client: p.lan.client, laddr: p.lan.laddr, state: p.state, log: p.log}).run(ctx, rt)
+}
+
+// startKeepAlives sends RFC 5626 double-CRLF pings on pooled TCP/TLS
+// connections. sipgo already reuses those connections; this keeps idle ones
+// (and any NAT in front of them) alive. The runtime is re-read on every tick
+// so a config reload changes the set of members being kept alive.
+func (p *Proxy) startKeepAlives(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(keepAliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				p.sendKeepAlives(p.rt.Load())
+			}
+		}
+	}()
+}
+
+func (p *Proxy) sendKeepAlives(rt *Runtime) {
+	seen := map[string]bool{}
+	for _, pool := range rt.Pools {
+		for _, m := range pool.Members {
+			network := m.Transport
+			if network != "tcp" && network != "tls" || seen[network+"|"+m.Key] {
+				continue
+			}
+			seen[network+"|"+m.Key] = true
+			conn, err := p.ua.TransportLayer().GetConnection(network, m.Key)
+			if err != nil {
+				continue // nothing pooled for this member yet
+			}
+			if err := writeKeepAlive(conn); err != nil {
+				p.log.Debug("keep-alive failed; dropping connection", "member", m.Key, "error", err)
+				if pool := p.ua.TransportLayer().Pool(network); pool != nil {
+					pool.Delete(m.Key)
+				}
+			}
+		}
+	}
+}
+
+// writeKeepAlive writes a bare double CRLF. sipgo's TCP/TLS connections embed
+// net.Conn, so they satisfy this small interface even though the public
+// Connection type only exposes WriteMsg.
+func writeKeepAlive(conn sip.Connection) error {
+	writer, ok := conn.(interface{ Write([]byte) (int, error) })
+	if !ok {
+		return errors.New("connection does not support raw writes")
+	}
+	_, err := writer.Write([]byte("\r\n\r\n"))
+	return err
 }
 
 // ---- helpers ----
@@ -159,7 +265,7 @@ func hostPort(u sip.Uri) string {
 	if port == 0 {
 		port = 5060
 	}
-	return net.JoinHostPort(u.Host, strconv.Itoa(port))
+	return net.JoinHostPort(strings.Trim(u.Host, "[]"), strconv.Itoa(port))
 }
 
 // ours reports whether a URI names one of the leaf's sockets.
@@ -205,7 +311,14 @@ func (p *Proxy) sideFor(dest string) side {
 func (s side) laddrOpt() sipgo.ClientRequestOption {
 	laddr := s.laddr
 	return func(_ *sipgo.Client, r *sip.Request) error {
-		r.Laddr = laddr
+		// For UDP the source port must match the socket that Record-Route
+		// advertises. A connected transport cannot bind to a port already in
+		// use by its listener, so let the OS pick an ephemeral source port.
+		if sip.IsReliable(r.Transport()) {
+			r.Laddr = sip.Addr{}
+		} else {
+			r.Laddr = laddr
+		}
 		return nil
 	}
 }
@@ -216,7 +329,26 @@ func (s side) laddrOpt() sipgo.ClientRequestOption {
 func stripVia(res *sip.Response) *sip.Response {
 	out := res.Clone()
 	out.RemoveHeader("Via")
+	// Set the next hop explicitly. sipgo's fallback builds the address as
+	// "host:port" from the Via, which is ambiguous for an IPv6 literal in
+	// received=; net.JoinHostPort brackets it correctly.
 	out.SetDestination("")
+	if v := out.Via(); v != nil {
+		host := strings.Trim(v.Host, "[]")
+		if received, ok := v.Params.Get("received"); ok && received != "" {
+			host = strings.Trim(received, "[]")
+		}
+		port := v.Port
+		if rport, ok := v.Params.Get("rport"); ok && rport != "" {
+			if p, err := strconv.Atoi(rport); err == nil {
+				port = p
+			}
+		}
+		if port == 0 {
+			port = 5060
+		}
+		out.SetDestination(net.JoinHostPort(host, strconv.Itoa(port)))
+	}
 	return out
 }
 
@@ -524,7 +656,13 @@ func (c *call) run(number string) {
 			respond(c.tx, c.req, 500, "Server Internal Error")
 			return
 		}
-		m := &Member{URI: u, Key: hostPort(u)}
+		transport, err := uriTransport(u)
+		if err != nil {
+			result = "bad target transport"
+			respond(c.tx, c.req, 500, "Server Internal Error")
+			return
+		}
+		m := &Member{URI: u, Key: hostPort(u), Transport: transport}
 		c.tried = append(c.tried, m.Key)
 		out := c.build(m, u)
 		if r := c.attempt(out, m, defaultAttempt, defaultDeadline, map[string]bool{}); r == next {
@@ -572,10 +710,13 @@ func (c *call) build(m *Member, ruri sip.Uri) *sip.Request {
 	out := c.req.Clone()
 	out.Recipient = ruri
 	out.SetDestination(m.Key)
+	out.SetTransport(m.Transport)
 	decMaxForwards(out)
 	rr := func(s Socket) *sip.RecordRouteHeader {
 		return &sip.RecordRouteHeader{Address: sip.Uri{Host: s.Advertise, Port: s.Port,
-			UriParams: sip.HeaderParams{{K: "lr", V: ""}}}}
+			// RFC 5658: the transport parameter is required when a proxy
+			// changes transport between two Record-Route hops.
+			UriParams: sip.HeaderParams{{K: "transport", V: s.Transport}, {K: "lr", V: ""}}}}
 	}
 	if c.rt.DoubleRR {
 		// RFC 5658: the LAN/outgoing side on top, the peer-facing one below.
@@ -805,7 +946,10 @@ func (p *Proxy) sendCancel(s side, inv *sip.Request) {
 	cancel.AppendHeader(&sip.CSeqHeader{SeqNo: inv.CSeq().SeqNo, MethodName: sip.CANCEL})
 	cancel.SetBody(nil)
 	cancel.SetDestination(inv.Destination())
-	cancel.Laddr = s.laddr
+	cancel.SetTransport(inv.Transport())
+	if !sip.IsReliable(cancel.Transport()) {
+		cancel.Laddr = s.laddr
+	}
 	ctx, err := s.client.TransactionRequest(context.Background(), cancel, func(*sipgo.Client, *sip.Request) error { return nil })
 	if err != nil {
 		p.log.Warn("CANCEL not sent", "error", err)
