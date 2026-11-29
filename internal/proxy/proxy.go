@@ -584,6 +584,12 @@ func (c *call) build(m *Member, ruri sip.Uri) *sip.Request {
 	} else {
 		out.PrependHeader(rr(c.rt.Peer))
 	}
+	for _, name := range c.rule.RemoveHeaders {
+		// sipgo's RemoveHeader is case-sensitive; GetHeaders is not.
+		for _, h := range out.GetHeaders(name) {
+			out.RemoveHeader(h.Name())
+		}
+	}
 	for _, h := range c.rule.AddHeaders {
 		out.AppendHeader(sip.NewHeader(h[0], h[1]))
 	}
@@ -597,6 +603,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 	ctx, err := s.client.TransactionRequest(context.Background(), out, sipgo.ClientRequestAddVia, s.laddrOpt())
 	if err != nil {
 		c.p.log.Warn("attempt not sent", "member", m.Key, "error", err)
+		c.failMember(m)
 		if failoverOn["transport_error"] {
 			return next
 		}
@@ -678,6 +685,9 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 				if c.canceled {
 					return done // the caller already has its 487
 				}
+				if code >= 500 && code < 600 {
+					c.failMember(m)
+				}
 				if code >= 500 && code < 600 && !c.ringing && failoverOn["5xx"] {
 					return next
 				}
@@ -691,6 +701,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			if c.canceled {
 				return done
 			}
+			c.failMember(m)
 			if !c.ringing && failoverOn["transport_error"] {
 				return next
 			}
@@ -705,6 +716,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			if c.canceled {
 				return done
 			}
+			c.failMember(m)
 			if failoverOn["timeout"] {
 				return next
 			}
@@ -730,6 +742,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			if c.canceled {
 				return done // the caller already has its 487
 			}
+			c.failMember(m)
 			sendCancel()
 			respond(c.tx, c.req, 408, "Request Timeout")
 			return done
@@ -758,6 +771,18 @@ func (c *call) retryAfter() time.Duration {
 		return c.rule.Pool.RetryAfter
 	}
 	return defaultRetryAfter
+}
+
+// failMember applies health.passive: a member that failed a real call is
+// skipped for cool_down without waiting for the next OPTIONS probe.
+func (c *call) failMember(m *Member) {
+	pool := c.rule.Pool
+	if pool == nil || !pool.Passive {
+		return
+	}
+	if c.p.state.PassiveDown(m.Key, pool.CoolDown) {
+		c.p.log.Info("member marked down by call failure", "member", m.Key, "cool_down", pool.CoolDown)
+	}
 }
 
 // sendCancel CANCELs an attempt (RFC 3261 §9.1): same Request-URI, top Via,

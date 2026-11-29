@@ -61,7 +61,7 @@ rules:
     match:
       methods: [INVITE]
       number: '^44(\d{10})$'
-      # optional extra terms:
+      # optional extra terms (implemented by the product):
       # to_host: 'leaf.example'
       # from_user: '^.*$'
     action:
@@ -70,7 +70,7 @@ rules:
         request_uri: 'sip:0${1}@${selected_host}:${selected_port}'
         add_headers:
           X-Inbound-Rule: inbound-dids
-        # remove_headers: [P-Asserted-Identity]
+        # remove_headers: [P-Asserted-Identity]  # implemented by the product
 
 pools:
   dids:

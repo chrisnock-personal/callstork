@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/emiago/sipgo/sip"
@@ -161,10 +162,76 @@ func TestUnspecifiedAddressNeedsAdvertise(t *testing.T) {
 	}
 }
 
-func TestUnimplementedStrategyRefused(t *testing.T) {
-	y := strings.Replace(strings.Replace(lab, "%LAN%", "6060", 1), "strategy: first-available", "strategy: round-robin", 1)
-	cfg, _ := config.Parse([]byte(y))
-	if _, err := Compile(cfg); err == nil || !strings.Contains(err.Error(), "#9") {
-		t.Errorf("round-robin should be refused until #9, got %v", err)
+func TestStrategiesCompile(t *testing.T) {
+	for _, strategy := range []string{"round-robin", "weighted", "least-calls", "first-available"} {
+		y := strings.Replace(strings.Replace(lab, "%LAN%", "6060", 1), "strategy: first-available", "strategy: "+strategy, 1)
+		if strategy == "weighted" {
+			y = strings.Replace(y, "priority: 1", "weight: 3", 1)
+			y = strings.Replace(y, "priority: 9", "weight: 1", 1)
+		}
+		rt := compile(t, y)
+		if rt.Pools["dids"].Strategy != strategy {
+			t.Errorf("compiled strategy = %q, want %q", rt.Pools["dids"].Strategy, strategy)
+		}
+	}
+}
+
+func TestHealthAndRewriteCompile(t *testing.T) {
+	y := strings.Replace(strings.Replace(lab, "%LAN%", "6060", 1),
+		"strategy: first-available\n",
+		"strategy: first-available\n    health: { passive: true, cool_down: 5s, options_interval: 30s, accept: [200] }\n", 1)
+	y = strings.Replace(y, "add_headers: { X-Inbound-Rule: dids }",
+		"add_headers: { X-Inbound-Rule: dids }\n        remove_headers: [P-Asserted-Identity]", 1)
+	rt := compile(t, y)
+	pool := rt.Pools["dids"]
+	if !pool.Passive || pool.CoolDown != 5*time.Second || !pool.Accept[200] || pool.Accept[486] {
+		t.Errorf("health settings not compiled: %+v", pool)
+	}
+	rule := rt.Rules[1]
+	if len(rule.RemoveHeaders) != 1 || rule.RemoveHeaders[0] != "p-asserted-identity" {
+		t.Errorf("remove_headers = %v", rule.RemoveHeaders)
+	}
+
+	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "447700900999", Host: "127.0.0.1"})
+	req.AppendHeader(sip.NewHeader("P-Asserted-Identity", `<sip:1000@127.0.0.1>`))
+	req.AppendHeader(sip.NewHeader("X-Kept", "yes"))
+	c := &call{rt: rt, req: req, rule: &rt.Rules[1]}
+	out := c.build(pool.Members[0], sip.Uri{Scheme: "sip", User: "07700900999", Host: "127.0.0.1", Port: 5071})
+	if len(out.GetHeaders("P-Asserted-Identity")) != 0 {
+		t.Error("P-Asserted-Identity should have been removed")
+	}
+	if len(out.GetHeaders("X-Inbound-Rule")) != 1 || len(out.GetHeaders("X-Kept")) != 1 {
+		t.Errorf("other headers should be kept and added: %v", out)
+	}
+}
+
+const optionalTerms = `version: 1
+listen:
+  peer: { address: 127.0.0.1, port: 6060 }
+  lan:  { address: 127.0.0.1, port: 6060 }
+peers:
+  - { name: lab, allow: [127.0.0.0/8], match_field: request_uri_user }
+rules:
+  - name: named-terms
+    match: { number: '^447700900(\d+)$', to_host: '^pbx\.example$', from_user: '^gw-' }
+    action: { target: 'sip:${1}@127.0.0.1:5072' }
+pools: {}
+`
+
+func TestOptionalRuleTerms(t *testing.T) {
+	rt := compile(t, optionalTerms)
+	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "447700900999", Host: "127.0.0.1"})
+	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: "999", Host: "pbx.example"}})
+	req.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: "gw-1", Host: "127.0.0.1"}})
+	if r, _ := rt.Match("INVITE", "447700900999", req); r == nil || r.Name != "named-terms" {
+		t.Fatalf("optional terms should match: %v", r)
+	}
+	req.To().Address.Host = "other.example"
+	if r, _ := rt.Match("INVITE", "447700900999", req); r != nil {
+		t.Errorf("to_host mismatch should not match, got %q", r.Name)
+	}
+	req.To().Address.Host, req.From().Address.User = "pbx.example", "1000"
+	if r, _ := rt.Match("INVITE", "447700900999", req); r != nil {
+		t.Errorf("from_user mismatch should not match, got %q", r.Name)
 	}
 }

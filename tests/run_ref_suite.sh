@@ -58,6 +58,21 @@ failures=0
 skipped=0
 for scenario in "$repo"/tests/scenarios/*.json; do
   name=$(basename "$scenario" .json)
+  # Scenarios marked product_only exercise config features the Kamailio
+  # reference deliberately does not implement (see issue #9).
+  if python3 - "$scenario" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    scenario = json.load(handle)
+raise SystemExit(0 if scenario.get("product_only") else 1)
+PY
+  then
+    echo "SKIP $name (product-only scenario)"
+    skipped=$((skipped + 1))
+    continue
+  fi
   cleanup
   if [[ $net == pod ]]; then
     podman pod create --name "$pod" >/dev/null
