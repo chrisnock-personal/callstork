@@ -1,7 +1,9 @@
 package register
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -208,6 +210,64 @@ func TestRegisterFailsWhenPasswordEnvMissing(t *testing.T) {
 	}
 	if len(f.sent()) != 1 {
 		t.Fatalf("must not retry without credentials, sent %d", len(f.sent()))
+	}
+}
+
+// Security review #26: the password comes from the environment and must never
+// reach the status JSON, check/test output or normal logs. The Digest response
+// hash in --trace is a separate, documented exception; Run's own records must
+// not contain either.
+func TestDigestSecretIsNotReported(t *testing.T) {
+	const password = "CircleOfLife-DoNotLog-93fa"
+	t.Setenv("CALLSTORK_TEST_PASSWORD", password)
+	cfg := testConfig()
+	cfg.Backoff = 5 * time.Millisecond
+	cfg.Refresh = time.Hour
+	f := &fakeRegistrar{script: []func(*sip.Request) (*sip.Response, error){
+		func(req *sip.Request) (*sip.Response, error) {
+			return challengeResponse(req, 401, "WWW-Authenticate",
+				`Digest realm="r", nonce="n", qop="auth", algorithm=MD5`), nil
+		},
+		func(req *sip.Request) (*sip.Response, error) {
+			return sip.NewResponseFromRequest(req, 403, "Forbidden", nil), nil
+		},
+	}}
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	var statuses []Status
+	c := New(cfg, f, slog.New(slog.NewTextHandler(&logs, nil)), func(s Status) {
+		mu.Lock()
+		statuses = append(statuses, s)
+		mu.Unlock()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+
+	reqs := f.sent()
+	if len(reqs) < 2 {
+		t.Fatalf("want a challenged retry, got %d REGISTERs", len(reqs))
+	}
+	auth := reqs[1].GetHeader("Authorization")
+	if auth == nil || !strings.Contains(auth.Value(), "response=") {
+		t.Fatalf("retry has no digest response header: %v", auth)
+	}
+	mu.Lock()
+	reported, _ := json.Marshal(statuses)
+	mu.Unlock()
+	if len(statuses) == 0 {
+		t.Fatal("no status changes were reported")
+	}
+	for _, blob := range []string{string(reported), logs.String()} {
+		if strings.Contains(blob, password) {
+			t.Errorf("password leaked into a status/log record: %s", blob)
+		}
+		if strings.Contains(blob, auth.Value()) {
+			t.Errorf("Authorization header leaked into a status/log record: %s", blob)
+		}
 	}
 }
 
