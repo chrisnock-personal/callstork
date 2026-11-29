@@ -1,6 +1,6 @@
 # CallStork
 
-**Status:** Phase 0 — reference implementation and test harness, no product code yet.
+**Status:** Phase 1, in progress. The `callstork` Go program (`check`, `test`, `run`) is built and runs the same wire scenarios as the Kamailio reference, which stays as the reference and fallback.
 
 The source-of-truth design spec is not published; references such as "spec §9"
 point into it. The behaviour it requires is captured here by the config
@@ -218,5 +218,5 @@ compare traces against Kamailio and, later, the built leaf.
   lab-only `lab-failover` rule and deterministic set 2 are documented in both;
   remaining product-side gaps are listed in `reference/kamailio/README.md`).
 
-Phase 0 is complete. Phase 1 starts with the Go/`sipgo` product binary and its
-config checker/tester commands.
+Phase 0 is complete. Phase 1, the Go/`sipgo` product binary with its `check`,
+`test` and `run` commands, is in progress (see *The `callstork` program* above).
