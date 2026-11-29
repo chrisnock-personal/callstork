@@ -4,8 +4,9 @@ The fixtures are deliberately not a SIP stack. They parse enough headers to
 drive the wire scenarios in tests/scenarios/ and write verbatim message traces
 (a timestamped `===` header line before each SIP message).
 
-No third-party packages are used. All endpoints are UDP; IPv6, TLS and TCP are
-out of scope for Phase 0.
+No third-party packages are used. Endpoints may use UDP or TCP, over IPv4 or
+IPv6. TLS is handled by the product's Go tests; the packet fixtures do not
+open TLS sockets.
 """
 
 from __future__ import annotations
@@ -57,15 +58,36 @@ SDP = CRLF.join(
 
 
 def split_addr(value: str) -> tuple[str, int]:
-    """Parse 'host:port' into (host, port)."""
+    """Parse 'host:port' into (host, port), including '[::1]:5060'."""
+    if value.startswith("["):
+        host, sep, rest = value[1:].partition("]")
+        if not sep or not rest.startswith(":"):
+            raise ValueError(f"expected [host]:port, got {value!r}")
+        return host, int(rest[1:])
     host, _, port = value.rpartition(":")
     if not host:
         raise ValueError(f"expected host:port, got {value!r}")
     return host, int(port)
 
 
+def normalize_addr(addr: tuple) -> tuple[str, int]:
+    """Reduce a sockaddr (IPv6 has four fields) to (host, port)."""
+    return addr[0], addr[1]
+
+
 def addr_str(addr: tuple[str, int]) -> str:
-    return f"{addr[0]}:{addr[1]}"
+    host = normalize_addr(addr)[0]
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{host}:{addr[1]}"
+
+
+def host_str(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def via_transport(transport: str) -> str:
+    return "TCP" if transport.lower() == "tcp" else "UDP"
 
 
 def uri_user(uri: str) -> str:
@@ -78,7 +100,7 @@ def uri_user(uri: str) -> str:
 
 def uri_hostport(uri: str) -> str:
     """Return 'host:port' of a sip: URI (port defaults to 5060)."""
-    match = re.match(r"^\s*<?sip:(?:[^@>]*@)?([^:;>]+)(?::(\d+))?", uri, re.I)
+    match = re.match(r"^\s*<?sip:(?:[^@>]*@)?(\[[^]>]+\]|[^:;>]+)(?::(\d+))?", uri, re.I)
     if not match:
         return ""
     return f"{match.group(1)}:{match.group(2) or 5060}"
@@ -93,8 +115,12 @@ def header_value(header: str) -> str:
 def build_message(
     start_line: str, headers: Iterable[tuple[str, str]], body: str = ""
 ) -> bytes:
+    header_list = list(headers)
+    # Required for framing every TCP message, including empty-body requests.
+    if not any(name.lower() == "content-length" for name, _ in header_list):
+        header_list.append(("Content-Length", str(len(body.encode("utf-8")))))
     lines = [start_line]
-    lines.extend(f"{name}: {value}" for name, value in headers)
+    lines.extend(f"{name}: {value}" for name, value in header_list)
     lines.extend(["", ""])
     text = CRLF.join(lines)
     if body:
@@ -250,12 +276,13 @@ class TraceCollector:
         source: tuple[str, int],
         destination: tuple[str, int],
         raw: bytes,
+        transport: str = "udp",
     ) -> None:
         moment = time.monotonic()
         offset_ms = int((moment - self.start) * 1000)
         unix_ms = int(time.time() * 1000)
         header = (
-            f"=== +{offset_ms:05d} ms (unix {unix_ms}) {direction} udp "
+            f"=== +{offset_ms:05d} ms (unix {unix_ms}) {direction} {transport} "
             f"{addr_str(source)} -> {addr_str(destination)} "
             f"len={len(raw)} redacted=no endpoint={endpoint}"
         )
@@ -314,22 +341,55 @@ class Harness:
             if self._timers:
                 wait = min(wait, max(0.0, self._timers[0][0] - time.monotonic()))
             wait = min(wait, 0.1)
-            readable = [ep.socket for ep in self.endpoints.values() if ep.socket is not None]
-            if not readable:
+            owners: dict[socket.socket, "SipEndpoint"] = {}
+            for ep in self.endpoints.values():
+                for sock in ep.selectable_sockets():
+                    owners[sock] = ep
+            if not owners:
                 wait = min(wait, 0.01)
-            ready, _, _ = select.select(readable, [], [], wait)
+            ready, _, _ = select.select(list(owners), [], [], wait)
             for sock in ready:
-                for ep in self.endpoints.values():
-                    if ep.socket is sock:
-                        data, peer = sock.recvfrom(65535)
-                        ep.receive(data, peer)
-                        break
+                owners[sock].readable(sock)
             while self._timers and self._timers[0][0] <= time.monotonic():
                 _, _, callback = heapq.heappop(self._timers)
                 callback()
 
 
+def decode_tcp_messages(buffer: bytes) -> tuple[list[bytes], bytes]:
+    """Split a TCP byte stream into SIP messages using Content-Length.
+
+    RFC 5626 double-CRLF keep-alives are skipped. Incomplete messages stay in
+    the buffer until the rest arrives.
+    """
+    messages: list[bytes] = []
+    while buffer.startswith(b"\r\n"):
+        buffer = buffer[2:]
+    while True:
+        end = buffer.find(b"\r\n\r\n")
+        if end < 0:
+            break
+        head = buffer[:end].decode("utf-8", "replace")
+        length = 0
+        for line in head.split("\r\n")[1:]:
+            name, sep, value = line.partition(":")
+            if sep and name.strip().lower() == "content-length":
+                try:
+                    length = int(value.strip())
+                except ValueError:
+                    break
+        total = end + 4 + length
+        if len(buffer) < total:
+            break
+        messages.append(buffer[:total])
+        buffer = buffer[total:]
+        while buffer.startswith(b"\r\n"):
+            buffer = buffer[2:]
+    return messages, buffer
+
+
 class SipEndpoint:
+    """One UDP or TCP SIP endpoint. TCP endpoints listen and dial as needed."""
+
     def __init__(
         self,
         harness: Harness,
@@ -337,27 +397,89 @@ class SipEndpoint:
         bind_host: str = "127.0.0.1",
         port: int = 0,
         enabled: bool = True,
+        transport: str = "udp",
     ) -> None:
         self.harness = harness
         self.name = name
+        self.transport = transport.lower()
         self.address = (bind_host, port)
         self.socket: Optional[socket.socket] = None
+        self.connections: dict[tuple[str, int], socket.socket] = {}
+        self.buffers: dict[socket.socket, bytes] = {}
         if enabled:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+            kind = socket.SOCK_DGRAM if self.transport == "udp" else socket.SOCK_STREAM
+            sock = socket.socket(family, kind)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((bind_host, port))
+            bind_addr: tuple = (bind_host, port)
+            if family == socket.AF_INET6:
+                bind_addr = (bind_host, port, 0, 0)
+            sock.bind(bind_addr)
+            if self.transport == "tcp":
+                sock.listen(16)
             sock.setblocking(False)
             self.socket = sock
-            self.address = sock.getsockname()
+            self.address = normalize_addr(sock.getsockname())
+
+    def selectable_sockets(self) -> list[socket.socket]:
+        sockets = [] if self.socket is None else [self.socket]
+        return sockets + list(self.connections.values())
+
+    def readable(self, sock: socket.socket) -> None:
+        if sock is self.socket and self.transport == "tcp":
+            conn, peer = sock.accept()
+            conn.setblocking(False)
+            peer = normalize_addr(peer)
+            self.connections[peer] = conn
+            self.buffers[conn] = b""
+            return
+        if self.transport == "udp":
+            data, peer = sock.recvfrom(65535)
+            self.receive(data, normalize_addr(peer), normalize_addr(sock.getsockname()))
+            return
+        try:
+            data = sock.recv(65535)
+        except (ConnectionResetError, OSError):
+            data = b""
+        if not data:
+            self.buffers.pop(sock, None)
+            for peer, conn in list(self.connections.items()):
+                if conn is sock:
+                    del self.connections[peer]
+                    conn.close()
+            return
+        peer = next((p for p, c in self.connections.items() if c is sock), None)
+        if peer is None:
+            return
+        buffer = self.buffers.get(sock, b"") + data
+        messages, self.buffers[sock] = decode_tcp_messages(buffer)
+        source = normalize_addr(sock.getsockname())
+        for raw in messages:
+            self.receive(raw, peer, source)
 
     def send(self, raw: bytes, destination: tuple[str, int]) -> None:
-        if self.socket is None:
+        if self.transport == "udp":
+            if self.socket is None:
+                return
+            self.socket.sendto(raw, destination)
+            self.harness.collector.add(self.name, "SEND", self.address, destination, raw, "udp")
             return
-        self.socket.sendto(raw, destination)
-        self.harness.collector.add(self.name, "SEND", self.address, destination, raw)
+        sock = self.connections.get(destination)
+        if sock is None:
+            family = socket.AF_INET6 if ":" in destination[0] else socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.settimeout(1.0)
+            sock.connect(destination)
+            sock.setblocking(False)
+            self.connections[destination] = sock
+            self.buffers[sock] = b""
+        sock.sendall(raw)
+        source = normalize_addr(sock.getsockname())
+        self.harness.collector.add(self.name, "SEND", source, destination, raw, "tcp")
 
-    def receive(self, raw: bytes, peer: tuple[str, int]) -> None:
-        self.harness.collector.add(self.name, "RECV", peer, self.address, raw)
+    def receive(self, raw: bytes, peer: tuple[str, int], source: Optional[tuple[str, int]] = None) -> None:
+        source = source or self.address
+        self.harness.collector.add(self.name, "RECV", peer, source, raw, self.transport)
         message = SipMessage.parse(raw)
         self.handle(message, peer)
 
@@ -393,8 +515,9 @@ class Uac(SipEndpoint):
         body: str = SDP,
         auto_ack: bool = True,
         extra_headers: Optional[Iterable[tuple[str, str]]] = None,
+        transport: str = "udp",
     ) -> None:
-        super().__init__(harness, name, host, port)
+        super().__init__(harness, name, host, port, transport=transport)
         self.number = number
         self.to_number = to_number if to_number is not None else number
         self.leaf = leaf
@@ -404,7 +527,7 @@ class Uac(SipEndpoint):
         self.body = body
         self.auto_ack = auto_ack
         self.extra_headers = [tuple(h) for h in extra_headers or []]
-        self.call_id = f"{new_tag()}@{host}"
+        self.call_id = f"{new_tag()}@{host_str(host)}"
         self.from_tag = new_tag()
         self.branch = "z9hG4bK" + new_tag()
         self.invite_message: Optional[bytes] = None
@@ -433,13 +556,13 @@ class Uac(SipEndpoint):
         return [
             (
                 "Via",
-                f"SIP/2.0/UDP {addr_str(self.address)};branch="
+                f"SIP/2.0/{via_transport(self.transport)} {addr_str(self.address)};branch="
                 f"{branch or self.branch};rport",
             ),
             ("Max-Forwards", str(self.max_forwards)),
             (
                 "From",
-                f"<sip:{self.from_user}@{self.address[0]}>;tag={self.from_tag}",
+                f"<sip:{self.from_user}@{host_str(self.address[0])}>;tag={self.from_tag}",
             ),
             ("To", f"<sip:{self.to_number}@127.0.0.1>"),
             ("Call-ID", self.call_id),
@@ -506,7 +629,7 @@ class Uac(SipEndpoint):
         dialog.cseq += 1
         branch = "z9hG4bK" + new_tag()
         headers: list[tuple[str, str]] = [
-            ("Via", f"SIP/2.0/UDP {addr_str(self.address)};branch={branch};rport"),
+            ("Via", f"SIP/2.0/{via_transport(self.transport)} {addr_str(self.address)};branch={branch};rport"),
             ("Max-Forwards", str(self.max_forwards)),
             ("From", f"<{dialog.local_uri}>;tag={dialog.local_tag}"),
             ("To", f"<sip:{self.to_number}@127.0.0.1>;tag={dialog.remote_tag}"),
@@ -538,7 +661,7 @@ class Uac(SipEndpoint):
             return
         branch = "z9hG4bK" + new_tag()
         headers: list[tuple[str, str]] = [
-            ("Via", f"SIP/2.0/UDP {addr_str(self.address)};branch={branch};rport"),
+            ("Via", f"SIP/2.0/{via_transport(self.transport)} {addr_str(self.address)};branch={branch};rport"),
             ("Max-Forwards", str(self.max_forwards)),
             ("From", f"<{dialog.local_uri}>;tag={dialog.local_tag}"),
             ("To", f"<sip:{self.to_number}@127.0.0.1>;tag={dialog.remote_tag}"),
@@ -657,8 +780,9 @@ class FakePbx(SipEndpoint):
         host: str = "127.0.0.1",
         enabled: bool = True,
         retransmit_200_after: Optional[float] = None,
+        transport: str = "udp",
     ) -> None:
-        super().__init__(harness, name, host, port, enabled)
+        super().__init__(harness, name, host, port, enabled, transport=transport)
         if behavior not in self.BEHAVIORS:
             raise ValueError(f"unknown PBX behavior {behavior!r}")
         self.behavior = behavior
@@ -735,7 +859,7 @@ class FakePbx(SipEndpoint):
         from_header = dialog["to"]
         to_header = dialog["from"]
         headers: list[tuple[str, str]] = [
-            ("Via", f"SIP/2.0/UDP {addr_str(self.address)};branch={branch};rport"),
+            ("Via", f"SIP/2.0/{via_transport(self.transport)} {addr_str(self.address)};branch={branch};rport"),
             ("Max-Forwards", "70"),
             ("From", from_header),
             ("To", to_header),

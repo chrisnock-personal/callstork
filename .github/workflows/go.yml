@@ -54,6 +54,12 @@ jobs:
             --out "out/test-${mode}" tests/leaf-lab.yaml
       - name: callstork test --numbers
         run: ./callstork test --numbers tests/numbers.yaml config/example.yaml
+      - name: TCP transport scenarios
+        run: ./callstork test --scenarios tests/scenarios-transport --out "out/test-tcp-${{ matrix.mode }}" tests/leaf-lab-transport.yaml
+      - name: IPv6 UDP scenarios
+        run: ./callstork test --scenarios tests/scenarios-ipv6 --out "out/test-ipv6-${{ matrix.mode }}" tests/leaf-lab-ipv6.yaml
+      - name: IPv6 TCP scenarios
+        run: ./callstork test --scenarios tests/scenarios-ipv6-tcp --out "out/test-ipv6-tcp-${{ matrix.mode }}" tests/leaf-lab-ipv6-tcp.yaml
       - name: Keep the traces and leaf logs
         if: always()
         uses: actions/upload-artifact@v7

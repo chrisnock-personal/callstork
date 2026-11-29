@@ -101,6 +101,18 @@ in-dialog requests, CANCEL, and the 483/513 guards. SIGHUP reloads the config
 without dropping calls; `--trace` logs every SIP message. When a listen address
 is `0.0.0.0`, set `advertise` to the IP to put in Via and Record-Route.
 
+Each `listen` socket has a `transport`: `udp` (the default), `tcp` or `tls`.
+TLS sockets also need `cert_file` and `key_file`; sipgo holds one TLS config
+per User-Agent, so two TLS sockets must use the same certificate pair. A
+transport change between the peer and LAN socket forces the RFC 5658 pair, and
+every Record-Route URI names its hop's transport. Pool members and fixed
+targets select their transport with `;transport=udp|tcp|tls` or the `sips:`
+scheme (equivalent to TLS); IPv6 literals use brackets, e.g.
+`'sip:[::1]:5071;transport=tcp'`. TCP and TLS connections are reused, with
+RFC 5626 double-CRLF keep-alives on idle connections; a transport error fails
+the member over immediately. Changing a listen address, transport or TLS files
+needs a restart and is rejected on reload.
+
 ```sh
 ./callstork run tests/leaf-lab.yaml          # the lab config the wire tests use
 LEAF_MODE=double tests/run_leaf_suite.sh     # every scenario against the binary
@@ -121,6 +133,12 @@ restart/reload hooks are wired up.
 ./callstork test --scenarios tests/scenarios tests/leaf-lab.yaml
 ./callstork test --scenarios tests/scenarios --lan-port 6061 \
   --out out/test-double tests/leaf-lab.yaml   # RFC 5658 pair
+./callstork test --scenarios tests/scenarios-transport \
+  --out out/test-tcp tests/leaf-lab-transport.yaml
+./callstork test --scenarios tests/scenarios-ipv6 \
+  --out out/test-ipv6 tests/leaf-lab-ipv6.yaml
+./callstork test --scenarios tests/scenarios-ipv6-tcp \
+  --out out/test-ipv6-tcp tests/leaf-lab-ipv6-tcp.yaml
 ```
 
 Without a local Go:
