@@ -113,6 +113,19 @@ RFC 5626 double-CRLF keep-alives on idle connections; a transport error fails
 the member over immediately. Changing a listen address, transport or TLS files
 needs a restart and is rejected on reload.
 
+A peer may carry a `register:` block for a carrier that delivers calls only to
+a registered account: `registrar`, `username`, `password_env`, `expires`, and
+optionally `outbound_proxy` and `contact_user`. The password is read from the
+named environment variable at run time and never stored in the config. The
+binding refreshes at 75% of the granted expiry, retries failures with
+exponential backoff (1 s → 60 s), and starts again after a restart or SIGHUP
+reload. Digest auth supports MD5, MD5-sess, SHA-256 and SHA-256-sess with
+`qop=auth`, and 401/407 challenges. `check --json` and the `test` dry run show
+each binding's state; `run` logs every state change with structured fields
+(`metric=callstork_registration_state`, peer, state, error) for log-based
+metrics. No secret is logged. The registrar's IP is an implicit allowed source
+for that peer, so use `match_field: to_user` for calls it delivers.
+
 ```sh
 ./callstork run tests/leaf-lab.yaml          # the lab config the wire tests use
 LEAF_MODE=double tests/run_leaf_suite.sh     # every scenario against the binary
