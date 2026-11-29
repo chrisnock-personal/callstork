@@ -172,6 +172,14 @@ through the binary itself, including the restart/reload hooks; add
 `--lan-port 6061` for double Record-Route. `--out` selects where the traces
 and leaf logs go (default `out/callstork-test`).
 
+Scenarios with `"product_only": true` test features the Kamailio reference
+does not implement (issue #9): `round-robin`, `weighted`, `health.passive`,
+`rewrite.remove_headers` and the named terms in `tests/leaf-lab.yaml`.
+`run_ref_suite.sh` skips them; the callstork runner does not. They use a second
+`invite_again` step (up to four calls in one leaf process) to observe rotation,
+weight distribution and cool-down across calls, and `pbx_headers` to assert
+which INVITE headers arrived at a PBX.
+
 ## Limitations
 
 - UDP/IPv4 only; no TCP, TLS, RTP or media checks.

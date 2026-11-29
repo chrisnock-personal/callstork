@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -46,15 +45,16 @@ type Peer struct {
 }
 
 type Rule struct {
-	Name       string
-	Methods    map[string]bool // nil = every method
-	Number     *regexp.Regexp
-	ToHost     *regexp.Regexp
-	FromUser   *regexp.Regexp
-	Pool       *Pool
-	Target     string
-	RequestURI string
-	AddHeaders [][2]string
+	Name          string
+	Methods       map[string]bool // nil = every method
+	Number        *regexp.Regexp
+	ToHost        *regexp.Regexp
+	FromUser      *regexp.Regexp
+	Pool          *Pool
+	Target        string
+	RequestURI    string
+	AddHeaders    [][2]string
+	RemoveHeaders []string // lower-case names
 }
 
 type Pool struct {
@@ -64,6 +64,8 @@ type Pool struct {
 	AttemptTimeout  time.Duration
 	SetupDeadline   time.Duration
 	RetryAfter      time.Duration
+	Passive         bool
+	CoolDown        time.Duration
 	OptionsInterval time.Duration
 	OptionsURI      string
 	Accept          map[int]bool // empty = any final response means up
@@ -81,6 +83,7 @@ const (
 	defaultAttempt    = 2 * time.Second
 	defaultDeadline   = 8 * time.Second
 	defaultRetryAfter = 30 * time.Second
+	defaultCoolDown   = 30 * time.Second
 	defaultOptions    = 30 * time.Second
 	defaultMaxFwd     = 70
 )
@@ -123,13 +126,10 @@ func Compile(c *config.Config) (*Runtime, error) {
 			AttemptTimeout:  pick(p.AttemptTimeout, d.AttemptTimeout, defaultAttempt),
 			SetupDeadline:   pick(p.SetupDeadline, d.SetupDeadline, defaultDeadline),
 			RetryAfter:      pick(p.RetryAfter, d.RetryAfter, defaultRetryAfter),
+			Passive:         p.Health.Passive.V,
+			CoolDown:        pick(p.Health.CoolDown, config.Val[time.Duration]{}, defaultCoolDown),
 			OptionsInterval: pick(p.Health.OptionsInterval, config.Val[time.Duration]{}, defaultOptions),
 			OptionsURI:      p.Health.OptionsURI.V, Accept: map[int]bool{},
-		}
-		switch pool.Strategy {
-		case "least-calls", "first-available":
-		default:
-			return nil, fmt.Errorf("pool %q: strategy %q is not implemented yet (#9)", pool.Name, pool.Strategy)
 		}
 		if len(p.FailoverOn) == 0 {
 			pool.FailoverOn = map[string]bool{"transport_error": true, "timeout": true, "5xx": true}
@@ -179,6 +179,9 @@ func Compile(c *config.Config) (*Runtime, error) {
 		}
 		for _, h := range r.AddHeaders {
 			rule.AddHeaders = append(rule.AddHeaders, [2]string{h.Name.V, h.Value.V})
+		}
+		for _, h := range r.RemoveHeaders {
+			rule.RemoveHeaders = append(rule.RemoveHeaders, strings.ToLower(h.V))
 		}
 		rt.Rules = append(rt.Rules, rule)
 	}
@@ -331,19 +334,8 @@ func Expand(tmpl string, caps []string, m *Member) string {
 }
 
 // Order returns a pool's members in the order to try them, skipping the
-// ones health checks have marked down.
+// ones health checks have marked down. Rotation state lives in State so it
+// survives a config reload.
 func (p *Pool) Order(state *State) []*Member {
-	var up []*Member
-	for _, m := range p.Members {
-		if state.Up(m.Key) {
-			up = append(up, m)
-		}
-	}
-	switch p.Strategy {
-	case "first-available":
-		sort.SliceStable(up, func(i, j int) bool { return up[i].Priority > up[j].Priority })
-	case "least-calls":
-		sort.SliceStable(up, func(i, j int) bool { return state.Calls(up[i].Key) < state.Calls(up[j].Key) })
-	}
-	return up
+	return state.order(p)
 }

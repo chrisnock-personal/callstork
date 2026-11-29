@@ -1,0 +1,24 @@
+{
+  "name": "product_round_robin",
+  "description": "The round-robin strategy starts each call at the next member and fails over through the rest.",
+  "product_only": true,
+  "duration": 5,
+  "uac": {
+    "number": "447700900777"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200" },
+    "b": { "behavior": "answer_200" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" },
+    { "at": 2, "action": "invite_again" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a", "b"],
+    "pbx_invites": { "a": 1, "b": 1 },
+    "ruri_user": "rr",
+    "dialog": true
+  }
+}

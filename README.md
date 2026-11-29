@@ -75,6 +75,15 @@ types, peers and CIDRs, regexes and their capture groups, rules that an earlier
 rule shadows, actions, pools and timers, header edits and template variables.
 Every problem is reported as `file:line:column: severity: message`.
 
+`callstork run` supports all four pool strategies (`first-available`,
+`least-calls`, `round-robin` and `weighted`). With `health.passive`, a member
+that fails a real call by transport error, timeout or 5xx is skipped for
+`cool_down` without waiting for an OPTIONS probe; `health.accept` chooses which
+OPTIONS replies count as up. `rewrite.remove_headers` strips named headers, and
+the optional `match.to_host` / `match.from_user` terms and named `match_field`
+are matched by the product. These product-only features have wire scenarios
+marked `product_only`; the Kamailio reference suite skips them.
+
 ```sh
 go build -o callstork ./cmd/callstork          # Go 1.26
 ./callstork check config/example.yaml          # 0 error(s), 0 warning(s)

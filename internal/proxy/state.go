@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -11,22 +12,56 @@ import (
 )
 
 // State is what the proxy knows about pool members, kept across reloads:
-// whether each is up, and how many calls it has (for least-calls).
+// health, call counts, and the rotation cursor of round-robin and weighted
+// pools.
 type State struct {
-	mu    sync.Mutex
-	down  map[string]bool
-	calls map[string]int
-	owner map[string]string // Call-ID -> member key, until BYE
+	mu        sync.Mutex
+	down      map[string]bool           // failed OPTIONS probe
+	downUntil map[string]time.Time      // passive failure cool-down
+	calls     map[string]int            // member key -> answered calls
+	owner     map[string]string         // Call-ID -> member key, until BYE
+	rr        map[string]int            // pool name -> next index
+	weights   map[string]map[string]int // pool -> member key -> current weight
 }
 
 func NewState() *State {
-	return &State{down: map[string]bool{}, calls: map[string]int{}, owner: map[string]string{}}
+	return &State{
+		down: map[string]bool{}, downUntil: map[string]time.Time{},
+		calls: map[string]int{}, owner: map[string]string{},
+		rr: map[string]int{}, weights: map[string]map[string]int{},
+	}
+}
+
+func (s *State) available(key string) bool {
+	if s.down[key] {
+		return false
+	}
+	if until, ok := s.downUntil[key]; ok {
+		if time.Now().Before(until) {
+			return false
+		}
+		delete(s.downUntil, key)
+	}
+	return true
 }
 
 func (s *State) Up(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.down[key]
+	return s.available(key)
+}
+
+// PassiveDown marks a member down for d after a real call failed. A later
+// successful OPTIONS probe clears it early.
+func (s *State) PassiveDown(key string, d time.Duration) (changed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed = s.available(key)
+	until := time.Now().Add(d)
+	if cur, ok := s.downUntil[key]; !ok || until.After(cur) {
+		s.downUntil[key] = until
+	}
+	return changed
 }
 
 func (s *State) setUp(key string, up bool) (changed bool) {
@@ -34,6 +69,9 @@ func (s *State) setUp(key string, up bool) (changed bool) {
 	defer s.mu.Unlock()
 	changed = s.down[key] == up
 	s.down[key] = !up
+	if up {
+		delete(s.downUntil, key)
+	}
 	return changed
 }
 
@@ -64,6 +102,78 @@ func (s *State) CallEnded(callID string) {
 			s.calls[key]--
 		}
 	}
+}
+
+// order returns the members to try for one call. The rotation cursor and
+// smooth weights advance once per call, not once per failover attempt.
+func (s *State) order(p *Pool) []*Member {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var up []*Member
+	for _, m := range p.Members {
+		if s.available(m.Key) {
+			up = append(up, m)
+		}
+	}
+	switch p.Strategy {
+	case "first-available":
+		sort.SliceStable(up, func(i, j int) bool { return up[i].Priority > up[j].Priority })
+	case "least-calls":
+		sort.SliceStable(up, func(i, j int) bool { return s.calls[up[i].Key] < s.calls[up[j].Key] })
+	case "round-robin":
+		if len(up) == 0 || len(p.Members) == 0 {
+			return up
+		}
+		start := s.rr[p.Name] % len(p.Members)
+		ordered := make([]*Member, 0, len(up))
+		for i := 0; i < len(p.Members); i++ {
+			m := p.Members[(start+i)%len(p.Members)]
+			if s.available(m.Key) {
+				ordered = append(ordered, m)
+			}
+		}
+		for i, m := range p.Members {
+			if m == ordered[0] {
+				s.rr[p.Name] = (i + 1) % len(p.Members)
+				break
+			}
+		}
+		return ordered
+	case "weighted":
+		if len(up) == 0 {
+			return up
+		}
+		cur := s.weights[p.Name]
+		if cur == nil {
+			cur = map[string]int{}
+			s.weights[p.Name] = cur
+		}
+		total := 0
+		for _, m := range up {
+			w := m.Weight
+			if w <= 0 {
+				w = 1
+			}
+			total += w
+			cur[m.Key] += w
+		}
+		best := up[0]
+		for _, m := range up[1:] {
+			if cur[m.Key] > cur[best.Key] {
+				best = m
+			}
+		}
+		cur[best.Key] -= total
+		ordered := []*Member{best}
+		for _, m := range up {
+			if m != best {
+				ordered = append(ordered, m)
+			}
+		}
+		return ordered
+	}
+	return up
 }
 
 // prober sends OPTIONS to every pool member at its pool's interval and marks
@@ -125,8 +235,14 @@ func (pr *prober) probe(ctx context.Context, pool *Pool, m *Member) bool {
 	if err != nil {
 		return false
 	}
-	if len(pool.Accept) == 0 {
-		return res.StatusCode >= 200
+	return healthUp(int(res.StatusCode), pool.Accept)
+}
+
+// healthUp is whether an OPTIONS reply counts as up. An empty accept set is
+// the dispatcher default: any final reply means up.
+func healthUp(status int, accept map[int]bool) bool {
+	if len(accept) == 0 {
+		return status >= 200
 	}
-	return pool.Accept[int(res.StatusCode)]
+	return accept[status]
 }

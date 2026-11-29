@@ -33,6 +33,37 @@ rules:
     match: { number: '^447700900123$' }
     action: { target: 'sip:127.0.0.1:5072' }
 
+  # Product-only rules and pools (issue #9); the Kamailio reference does not
+  # implement these features and its suite skips the matching scenarios.
+  - name: product-passive-health
+    match: { methods: [INVITE], number: '^447700900555$' }
+    action:
+      pool: product-passive-health
+      rewrite:
+        request_uri: 'sip:passive@${selected_host}:${selected_port}'
+
+  - name: product-round-robin
+    match: { methods: [INVITE], number: '^447700900777$' }
+    action:
+      pool: product-round-robin
+      rewrite:
+        request_uri: 'sip:rr@${selected_host}:${selected_port}'
+
+  - name: product-weighted
+    match: { methods: [INVITE], number: '^447700900888$' }
+    action:
+      pool: product-weighted
+      rewrite:
+        request_uri: 'sip:weighted@${selected_host}:${selected_port}'
+
+  - name: product-header-rewrite
+    match: { methods: [INVITE], number: '^447700900666$' }
+    action:
+      target: 'sip:header@127.0.0.1:5071'
+      rewrite:
+        add_headers: { X-Inbound-Rule: header-rule }
+        remove_headers: [P-Asserted-Identity]
+
   - name: inbound-dids
     match: { methods: [INVITE], number: '^44(\d{10})$' }
     action:
@@ -57,3 +88,26 @@ pools:
         priority: 10
       - uri: 'sip:127.0.0.1:5072'
         priority: 5
+
+  product-passive-health:
+    strategy: first-available
+    health: { passive: true, cool_down: 30s }
+    members:
+      - uri: 'sip:127.0.0.1:5071'
+        priority: 10
+      - uri: 'sip:127.0.0.1:5072'
+        priority: 5
+
+  product-round-robin:
+    strategy: round-robin
+    members:
+      - uri: 'sip:127.0.0.1:5071'
+      - uri: 'sip:127.0.0.1:5072'
+
+  product-weighted:
+    strategy: weighted
+    members:
+      - uri: 'sip:127.0.0.1:5071'
+        weight: 3
+      - uri: 'sip:127.0.0.1:5072'
+        weight: 1

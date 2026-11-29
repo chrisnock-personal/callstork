@@ -33,6 +33,10 @@ def make_body(spec: object) -> str:
 
 def build_fixtures(harness: Harness, scenario: dict, leaf: tuple[str, int]):
     uac_spec = scenario.get("uac", {})
+    extra_headers = [
+        (str(name), str(value))
+        for name, value in uac_spec.get("extra_headers", {}).items()
+    ]
     uac = Uac(
         harness,
         number=str(uac_spec.get("number", "447700900123")),
@@ -45,6 +49,7 @@ def build_fixtures(harness: Harness, scenario: dict, leaf: tuple[str, int]):
         max_forwards=int(uac_spec.get("max_forwards", 70)),
         body=make_body(uac_spec.get("body")),
         auto_ack=bool(uac_spec.get("auto_ack", True)),
+        extra_headers=extra_headers,
     )
     harness.add(uac)
 
@@ -132,6 +137,11 @@ def schedule_steps(
 
         if action == "invite":
             harness.at(at, uac.send_invite)
+        elif action == "invite_again":
+            def next_invite() -> None:
+                uac.reset_for_next_call()
+                uac.send_invite()
+            harness.at(at, next_invite)
         elif action == "retransmit_invite":
             harness.at(at, uac.retransmit_invite)
         elif action == "cancel":
@@ -186,6 +196,10 @@ def evaluate(
         "pbx_invite_uris": {
             key: [uri for uri, _ in pbx.invite_uris] for key, pbx in pbxes.items()
         },
+        "pbx_invite_headers": {
+            key: [[(name, value) for name, value in invite] for invite in pbx.invite_headers]
+            for key, pbx in pbxes.items()
+        },
         "dialog_responses": uac.dialog_responses,
         "pbx_received": {key: pbx.requests_received for key, pbx in pbxes.items()},
         "hooks": hook_log,
@@ -227,6 +241,21 @@ def evaluate(
         for method in methods:
             if method not in pbxes[key].requests_received:
                 errors.append(f"pbx_{key} did not receive {method}")
+
+    for key, checks in expected.get("pbx_headers", {}).items():
+        invites = pbxes[key].invite_headers
+        if not invites:
+            errors.append(f"pbx_{key} did not receive an initial INVITE")
+            continue
+        for name in checks.get("absent", []):
+            for invite in invites:
+                if any(n.lower() == name.lower() for n, _ in invite):
+                    errors.append(f"pbx_{key} still got header {name}")
+        for name, value in checks.get("values", {}).items():
+            for invite in invites:
+                got = [v for n, v in invite if n.lower() == name.lower()]
+                if value not in got:
+                    errors.append(f"pbx_{key} header {name}: {got or 'missing'}, expected {value!r}")
 
     # Always checked: an INVITE delivered to a PBX must be addressed to that
     # PBX. A failover attempt that keeps the original (leaf-addressed or
