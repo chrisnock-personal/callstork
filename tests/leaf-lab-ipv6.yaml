@@ -1,0 +1,31 @@
+# Wire config for IPv6 over UDP. Change the peer transport to tcp in the
+# -tcp variant to exercise IPv6 over a connected transport too.
+version: 1
+
+defaults:
+  attempt_timeout: 2s
+  setup_deadline: 8s
+
+listen:
+  peer: { address: '::1', port: 6060, transport: udp }
+  lan:  { address: '::1', port: 6060, transport: udp }
+
+peers:
+  - name: lab-uac
+    allow: ['::1/128']
+    match_field: request_uri_user
+
+rules:
+  - name: ipv6-did
+    match: { methods: [INVITE], number: '^44(7700900999)$' }
+    action:
+      pool: ipv6-pool
+      rewrite:
+        request_uri: 'sip:0${1}@${selected_host}:${selected_port}'
+
+pools:
+  ipv6-pool:
+    strategy: first-available
+    members:
+      - uri: 'sip:[::1]:5071'
+      - uri: 'sip:[::1]:5072'

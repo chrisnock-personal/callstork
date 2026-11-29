@@ -17,6 +17,7 @@ from sipfixture import (  # noqa: E402
     FakePbx,
     Harness,
     Uac,
+    addr_str,
     split_addr,
     uri_hostport,
     uri_user,
@@ -50,6 +51,8 @@ def build_fixtures(harness: Harness, scenario: dict, leaf: tuple[str, int]):
         body=make_body(uac_spec.get("body")),
         auto_ack=bool(uac_spec.get("auto_ack", True)),
         extra_headers=extra_headers,
+        transport=str(uac_spec.get("transport", "udp")),
+        host=str(uac_spec.get("host", "127.0.0.1")),
     )
     harness.add(uac)
 
@@ -68,6 +71,8 @@ def build_fixtures(harness: Harness, scenario: dict, leaf: tuple[str, int]):
                 if "retransmit_200_after" in settings
                 else None
             ),
+            transport=str(settings.get("transport", "udp")),
+            host=str(settings.get("host", "127.0.0.1")),
         )
         pbxes[key] = pbx
         harness.add(pbx)
@@ -190,7 +195,7 @@ def evaluate(
         "responses": [status for status, _ in uac.responses],
         "cancelled": uac.cancelled,
         "dialog": uac.dialog is not None,
-        "record_routes": len(uac.dialog.route_set) if uac.dialog else 0,
+        "record_route_count": len(uac.dialog.route_set) if uac.dialog else 0,
         "received_requests": uac.received_requests,
         "pbx_invites": {key: len(pbx.invites_received) for key, pbx in pbxes.items()},
         "pbx_invite_uris": {
@@ -202,6 +207,7 @@ def evaluate(
         },
         "dialog_responses": uac.dialog_responses,
         "pbx_received": {key: pbx.requests_received for key, pbx in pbxes.items()},
+        "record_routes": list(uac.dialog.route_set) if uac.dialog else [],
         "hooks": hook_log,
     }
 
@@ -298,11 +304,27 @@ def evaluate(
     if "dialog" in expected and observed["dialog"] != expected["dialog"]:
         errors.append(f"dialog={observed['dialog']}, expected {expected['dialog']}")
 
-    if "record_routes" in expected and observed["record_routes"] != expected["record_routes"]:
+    if "record_routes" in expected and observed["record_route_count"] != expected["record_routes"]:
         errors.append(
-            f"record_routes={observed['record_routes']}, "
+            f"record_routes={observed['record_route_count']}, "
             f"expected {expected['record_routes']}"
         )
+
+    for wanted in expected.get("record_route_transports", []):
+        routes = observed["record_routes"]
+        if not any(f"transport={wanted.lower()}" in route.lower() for route in routes):
+            errors.append(
+                f"no Record-Route names transport={wanted}: {routes or 'none'}"
+            )
+
+    for key, wanted in expected.get("pbx_via_transport", {}).items():
+        for invite in pbxes[key].invite_headers:
+            vias = [value for name, value in invite if name.lower() == "via"]
+            prefix = f"sip/2.0/{wanted.lower()}"
+            if not any(via.lower().startswith(prefix) for via in vias):
+                errors.append(
+                    f"pbx_{key} INVITE arrived over {vias or 'no Via'}, expected {wanted}"
+                )
 
     if "received_requests" in expected:
         for method in as_list(expected["received_requests"]):
@@ -403,10 +425,6 @@ def main() -> int:
         print(f"  trace: {trace_path}")
         print(f"  summary: {summary_path}")
     return 0 if ok else 1
-
-
-def addr_str(addr: tuple[str, int]) -> str:
-    return f"{addr[0]}:{addr[1]}"
 
 
 if __name__ == "__main__":

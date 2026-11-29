@@ -18,8 +18,19 @@ listen:
   # Record-Route is inserted; if different, two (RFC 5658: LAN/outgoing on top,
   # peer-facing below). When an address is 0.0.0.0, `advertise` gives the IP
   # to put in Via and Record-Route (required to run).
-  peer: { address: 0.0.0.0, port: 5060 }
-  lan:  { address: 0.0.0.0, port: 5060 }
+  #
+  # `transport` is udp (default), tcp or tls. A change of transport between the
+  # two sockets also forces the RFC 5658 pair and adds `;transport=` to each
+  # Record-Route URI. TLS sockets need cert_file and key_file; because sipgo
+  # has one TLS config per User-Agent, two TLS sockets must use the same pair.
+  # IPv6 addresses are allowed on every transport (quote them in YAML).
+  peer: { address: 0.0.0.0, port: 5060, transport: udp }
+  lan:  { address: 0.0.0.0, port: 5060, transport: udp }
+  # TLS example (both sockets must name the same files):
+  # peer: { address: 0.0.0.0, port: 5061, transport: tls,
+  #         cert_file: /etc/callstork/tls.crt, key_file: /etc/callstork/tls.key }
+  # lan:  { address: 0.0.0.0, port: 5061, transport: tls,
+  #         cert_file: /etc/callstork/tls.crt, key_file: /etc/callstork/tls.key }
 
 # Any inbound SIP source: ITSP, PBX or endpoint. Group id selects match_field
 # in the Kamailio reference (1 = request_uri_user, 2 = to_user).
@@ -53,6 +64,8 @@ rules:
         request_uri: 'sip:0${1}@${selected_host}:${selected_port}'
 
   # Exact-number rules go before the broad DID rule, which would match them too.
+  # Fixed targets use the same transport syntax as pool members:
+  # action: { target: 'sip:127.0.0.1:5072;transport=tcp' }
   - name: test-line
     match: { number: '^447700900123$' }
     action: { target: 'sip:127.0.0.1:5072' }
@@ -84,9 +97,14 @@ pools:
       options_uri: 'sip:healthcheck@${member_host}'
       accept: [200]
       cool_down: 30s
+    # A member URI may select its transport with ;transport=udp|tcp|tls, or
+    # by using the sips: scheme (equivalent to ;transport=tls). IPv6 hosts
+    # are written as 'sip:[::1]:5071'.
     members:
       - uri: 'sip:127.0.0.1:5071'
       - uri: 'sip:127.0.0.1:5072'
+      # - uri: 'sips:192.0.2.9:5061'
+      # - uri: 'sip:[::1]:5071;transport=tcp'
 
   # Reference-test pool only: first-available, ordered by list position.
   lab-failover:

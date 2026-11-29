@@ -1,0 +1,27 @@
+{
+  "name": "ipv6_tcp",
+  "description": "IPv6 TCP caller to an IPv6 TCP PBX, with the Record-Route pair naming the transport change.",
+  "product_only": true,
+  "duration": 4,
+  "uac": {
+    "number": "447700900999",
+    "host": "::1",
+    "transport": "tcp"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200", "host": "::1", "transport": "tcp" },
+    "b": { "behavior": "answer_200", "host": "::1", "transport": "tcp" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a"],
+    "dialog": true,
+    "record_routes": 2,
+    "record_route_transports": ["tcp", "udp"],
+    "pbx_via_transport": { "a": "tcp" },
+    "ruri_user": "07700900999"
+  }
+}

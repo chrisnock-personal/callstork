@@ -6,7 +6,9 @@ from sipfixture import (
     CRLF,
     SipMessage,
     TraceCollector,
+    addr_str,
     build_message,
+    decode_tcp_messages,
     header_value,
     new_tag,
     split_addr,
@@ -19,6 +21,20 @@ from sipfixture import (
 class FixtureTests(unittest.TestCase):
     def test_split_addr(self):
         self.assertEqual(split_addr("127.0.0.1:5060"), ("127.0.0.1", 5060))
+        self.assertEqual(split_addr("[::1]:5060"), ("::1", 5060))
+        self.assertEqual(addr_str(("::1", 5060)), "[::1]:5060")
+        self.assertEqual(addr_str(("127.0.0.1", 5060)), "127.0.0.1:5060")
+
+    def test_decode_tcp_messages(self):
+        first = build_message("SIP/2.0 200 OK", [("Via", "SIP/2.0/TCP 127.0.0.1:5060")])
+        second = build_message("BYE sip:a@b SIP/2.0", [("Via", "SIP/2.0/TCP 127.0.0.1:5060")])
+        stream = b"\r\n" + first + b"\r\n" + second[:20]
+        messages, rest = decode_tcp_messages(stream)
+        self.assertEqual(messages, [first])
+        self.assertEqual(rest, second[:20])
+        messages, rest = decode_tcp_messages(rest + second[20:])
+        self.assertEqual(messages, [second])
+        self.assertEqual(rest, b"")
 
     def test_uri_and_header_helpers(self):
         self.assertEqual(uri_user("<sip:447700900123@leaf.example>"), "447700900123")

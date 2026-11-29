@@ -1,0 +1,26 @@
+{
+  "name": "tcp_transport_change",
+  "description": "A TCP caller reaches a TCP PBX through a UDP LAN side; the RFC 5658 Record-Route pair names both transports.",
+  "product_only": true,
+  "duration": 4,
+  "uac": {
+    "number": "447700900999",
+    "transport": "tcp"
+  },
+  "pbxs": {
+    "a": { "behavior": "answer_200", "transport": "tcp" },
+    "b": { "behavior": "answer_200", "transport": "tcp" }
+  },
+  "steps": [
+    { "at": 0, "action": "invite" }
+  ],
+  "expect": {
+    "final_status": 200,
+    "pbx_used": ["a"],
+    "dialog": true,
+    "record_routes": 2,
+    "record_route_transports": ["tcp", "udp"],
+    "pbx_via_transport": { "a": "tcp" },
+    "ruri_user": "07700900999"
+  }
+}

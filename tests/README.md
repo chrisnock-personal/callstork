@@ -172,6 +172,20 @@ through the binary itself, including the restart/reload hooks; add
 `--lan-port 6061` for double Record-Route. `--out` selects where the traces
 and leaf logs go (default `out/callstork-test`).
 
+Three extra suites cover connected and IPv6 transports. They are
+`product_only` scenarios and are not run by `run_ref_suite.sh`:
+
+| Suite | Config | What it checks |
+|---|---|---|
+| `tests/scenarios-transport` | `tests/leaf-lab-transport.yaml` | TCP caller and TCP pool members, UDP LAN side, RFC 5658 pair with `transport=` in both Record-Routes |
+| `tests/scenarios-ipv6` | `tests/leaf-lab-ipv6.yaml` | IPv6 UDP end to end, including bracketed `[::1]` hosts in the rewritten Request-URI |
+| `tests/scenarios-ipv6-tcp` | `tests/leaf-lab-ipv6-tcp.yaml` | IPv6 over TCP, including the response relay back to an IPv6 Via |
+
+TCP fixtures frame messages with `Content-Length` and skip RFC 5626
+double-CRLF keep-alives; `via_transport` puts TCP or UDP in each Via. TLS is
+not exercised on the wire: the config validation and certificate constraints
+are covered by Go unit tests.
+
 Scenarios with `"product_only": true` test features the Kamailio reference
 does not implement (issue #9): `round-robin`, `weighted`, `health.passive`,
 `rewrite.remove_headers` and the named terms in `tests/leaf-lab.yaml`.
@@ -182,7 +196,7 @@ which INVITE headers arrived at a PBX.
 
 ## Limitations
 
-- UDP/IPv4 only; no TCP, TLS, RTP or media checks.
+- UDP/IPv4 and TCP/IPv4/IPv6 are covered; TLS, RTP and media checks are not.
 - The fixtures are not a conformance SIP stack. They implement only the header
   behaviour these scenarios need.
 - Restarts and reloads need hook commands; without them those scenarios SKIP.

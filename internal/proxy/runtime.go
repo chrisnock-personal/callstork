@@ -21,6 +21,9 @@ type Socket struct {
 	Listen    string // ip:port to bind
 	Advertise string // ip written into Via and Record-Route
 	Port      int
+	Transport string // udp, tcp or tls
+	CertFile  string // TLS certificate, when Transport is tls
+	KeyFile   string // TLS private key, when Transport is tls
 }
 
 func (s Socket) hostPort() string { return net.JoinHostPort(s.Advertise, strconv.Itoa(s.Port)) }
@@ -73,10 +76,11 @@ type Pool struct {
 }
 
 type Member struct {
-	URI      sip.Uri
-	Key      string // host:port, identifies the member across reloads
-	Priority int
-	Weight   int
+	URI       sip.Uri
+	Key       string // host:port, identifies the member across reloads
+	Transport string // udp, tcp or tls, from sips: or ;transport=
+	Priority  int
+	Weight    int
 }
 
 const (
@@ -106,7 +110,9 @@ func Compile(c *config.Config) (*Runtime, error) {
 		return nil, err
 	}
 	// One socket for both sides: one Record-Route. Two: RFC 5658 pair.
-	rt.DoubleRR = rt.Peer.Listen != rt.LAN.Listen || rt.Peer.Advertise != rt.LAN.Advertise
+	// A transport change also needs the pair, even on the same address.
+	rt.DoubleRR = rt.Peer.Listen != rt.LAN.Listen || rt.Peer.Advertise != rt.LAN.Advertise ||
+		rt.Peer.Transport != rt.LAN.Transport
 
 	for _, p := range c.Peers {
 		peer := Peer{Name: p.Name.V, MatchToUser: p.MatchField.V == "to_user"}
@@ -149,8 +155,16 @@ func Compile(c *config.Config) (*Runtime, error) {
 			if port == 0 {
 				port = 5060
 			}
+			// sipgo keeps the brackets of an IPv6 literal in Uri.Host and adds
+			// them again when it prints the URI. Store the bare address so
+			// net.JoinHostPort doesn't produce [[::1]]:5071.
+			u.Host = strings.Trim(u.Host, "[]")
+			transport, err := uriTransport(u)
+			if err != nil {
+				return nil, fmt.Errorf("pool %q: member %q: %w", pool.Name, m.URI.V, err)
+			}
 			pool.Members = append(pool.Members, &Member{
-				URI: u, Key: net.JoinHostPort(u.Host, strconv.Itoa(port)),
+				URI: u, Key: net.JoinHostPort(u.Host, strconv.Itoa(port)), Transport: transport,
 				Priority: m.Priority.V, Weight: m.Weight.V,
 			})
 		}
@@ -210,7 +224,42 @@ func socket(name string, s config.Socket) (Socket, error) {
 		}
 		adv = addr.String()
 	}
-	return Socket{Listen: net.JoinHostPort(addr.String(), strconv.Itoa(s.Port.V)), Advertise: adv, Port: s.Port.V}, nil
+	transport := "udp"
+	if s.Transport.Set {
+		transport = strings.ToLower(s.Transport.V)
+	}
+	switch transport {
+	case "udp", "tcp", "tls":
+	default:
+		return Socket{}, fmt.Errorf("listen.%s.transport %q must be udp, tcp or tls", name, s.Transport.V)
+	}
+	if transport == "tls" && (s.CertFile.V == "" || s.KeyFile.V == "") {
+		return Socket{}, fmt.Errorf("listen.%s.transport tls needs cert_file and key_file", name)
+	}
+	return Socket{
+		Listen: net.JoinHostPort(addr.String(), strconv.Itoa(s.Port.V)), Advertise: adv,
+		Port: s.Port.V, Transport: transport, CertFile: s.CertFile.V, KeyFile: s.KeyFile.V,
+	}, nil
+}
+
+// uriTransport is the network sipgo should use for a target or pool member.
+// sips: means TLS unless ;transport= says otherwise; anything unspecified is
+// UDP, which matches the reference's transport and the pre-#10 behaviour.
+func uriTransport(u sip.Uri) (string, error) {
+	tr := "udp"
+	if u.IsEncrypted() {
+		tr = "tls"
+	}
+	param, hasParam := u.UriParams.Get("transport")
+	if hasParam {
+		tr = strings.ToLower(param)
+	}
+	switch tr {
+	case "udp", "tcp", "tls":
+		return tr, nil
+	default:
+		return "", fmt.Errorf("unsupported transport %q (use udp, tcp or tls)", param)
+	}
 }
 
 func parsePrefix(s string) (netip.Prefix, error) {
@@ -318,6 +367,10 @@ func Expand(tmpl string, caps []string, m *Member) string {
 		if m != nil {
 			switch name {
 			case "selected_host":
+				// SIP URIs need brackets around an IPv6 literal.
+				if strings.Contains(m.URI.Host, ":") {
+					return "[" + m.URI.Host + "]"
+				}
 				return m.URI.Host
 			case "selected_port":
 				port := m.URI.Port
@@ -326,6 +379,9 @@ func Expand(tmpl string, caps []string, m *Member) string {
 				}
 				return strconv.Itoa(port)
 			case "member_host":
+				if strings.Contains(m.URI.Host, ":") {
+					return "[" + m.URI.Host + "]"
+				}
 				return m.URI.Host
 			}
 		}

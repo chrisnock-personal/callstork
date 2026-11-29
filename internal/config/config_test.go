@@ -326,3 +326,67 @@ func TestExampleNumber(t *testing.T) {
 		}
 	}
 }
+
+func hasDiag(diags []Diag, sev Severity, msg string) bool {
+	for _, d := range diags {
+		if d.Severity == sev && strings.Contains(d.Msg, msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestListenTransportChecks(t *testing.T) {
+	clean := fmt.Sprintf(base, okRule, "")
+	y := strings.Replace(clean, "peer: { address: 0.0.0.0, port: 5060 }",
+		"peer: { address: 0.0.0.0, port: 5060, transport: tcp }", 1)
+	if d := check(t, y); len(d) != 0 {
+		t.Errorf("tcp peer should be clean: %s", dump(d))
+	}
+
+	y = strings.Replace(clean, "peer: { address: 0.0.0.0, port: 5060 }",
+		"peer: { address: 0.0.0.0, port: 5060, transport: sctp }", 1)
+	if d := check(t, y); !hasDiag(d, Error, "must be udp, tcp or tls") {
+		t.Errorf("unsupported transport not reported: %s", dump(d))
+	}
+
+	y = strings.Replace(clean, "peer: { address: 0.0.0.0, port: 5060 }",
+		"peer: { address: 0.0.0.0, port: 5060, transport: tls }", 1)
+	if d := check(t, y); !hasDiag(d, Error, "needs cert_file") || !hasDiag(d, Error, "needs key_file") {
+		t.Errorf("missing TLS files not reported: %s", dump(d))
+	}
+
+	y = strings.Replace(clean, "peer: { address: 0.0.0.0, port: 5060 }",
+		"peer: { address: 0.0.0.0, port: 5060, cert_file: cert.pem }", 1)
+	if d := check(t, y); !hasDiag(d, Error, "cert_file is only used by transport tls") {
+		t.Errorf("TLS file on a UDP socket not reported: %s", dump(d))
+	}
+}
+
+func TestURITransportChecks(t *testing.T) {
+	targetRule := `  - name: inbound-dids
+    match: { methods: [INVITE], number: '^44(\d{10})$' }
+    action: { target: '%s' }`
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"sips:192.0.2.9:5061", ""},
+		{"sip:192.0.2.9;transport=tcp", ""},
+		{"sip:192.0.2.9;transport=sctp", "transport must be udp, tcp or tls"},
+		{"sips:192.0.2.9;transport=tcp", "sips: URI must use transport=tls"},
+	} {
+		y := fmt.Sprintf(base, fmt.Sprintf(targetRule, tc.target), "")
+		d := check(t, y)
+		if tc.want == "" {
+			for _, diag := range d {
+				if diag.Severity == Error {
+					t.Errorf("%s: want no errors, got %s", tc.target, dump(d))
+					break
+				}
+			}
+		} else if !hasDiag(d, Error, tc.want) {
+			t.Errorf("%s: want %q, got %s", tc.target, tc.want, dump(d))
+		}
+	}
+}
