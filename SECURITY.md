@@ -49,12 +49,31 @@ harness, with the standalone program to come. Fixes go into `main` only.
   rewritten; the leaf only carries signalling, so it never handles audio.
 - **Guards:** `Max-Forwards` is enforced (483) and oversized UDP messages are
   refused (513).
+- **Credentials:** a peer's `register:` block holds only the *name* of an
+  environment variable (`password_env`), never the password. The value is read
+  from the process environment when a digest challenge is answered and used
+  only to compute the response hash; it is never written to the config, status,
+  dry-run output or normal logs.
 - **CI** runs the unit tests, the full wire-scenario suite against the
   reference in both `Record-Route` modes, and `gitleaks` over the history on
   every push and pull request. Dependabot keeps the workflow actions current.
 - **Repository:** secret scanning with push protection, and the default branch
   can't be deleted or force-pushed.
 
-Out of scope: TLS and SIP authentication are not implemented yet (UDP and
-IP-based peers only, see #10 and #11), so run the leaf on networks where that
-is acceptable. The security of the PBXs, the carrier and the host itself.
+## Config and log files
+
+Because the YAML config carries no passwords, it can be world-readable, but
+it should not be world-writable: anything that can edit it can change the peer
+allowlists and rules, or point `password_env` at a different variable. Keep the
+environment (and any `.env`/`EnvironmentFile` that populates it) private to the
+service account; a mode of `0600` is appropriate for the latter.
+
+`callstork run --trace` dumps every SIP message, including the Digest
+`Authorization`/`Proxy-Authorization` header. That header contains the username
+and a nonce-bound response hash rather than the plaintext password, but it is
+still a credential: use trace mode only for short local debugging sessions and
+do not ship those logs. Normal INFO/WARN output records registration state and
+call metadata, never the header or the password.
+
+Out of scope: the security of the PBXs, the carrier and the host itself, and
+peer authentication beyond digest registration and the source allowlist (#10).

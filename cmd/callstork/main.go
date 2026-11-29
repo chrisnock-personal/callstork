@@ -48,7 +48,8 @@ success, 1 on a failed test, 2 on bad flags or a file that can't be read.
 
 run starts the proxy. It refuses a config with errors. SIGHUP reloads the
 config (rules, peers, pools) without dropping calls; SIGINT or SIGTERM stops
-it. --trace logs every SIP message sent and received.
+it. --trace logs every SIP message sent and received, including Digest
+credentials; use it only for short local debugging sessions.
 `
 
 func main() {
@@ -260,7 +261,7 @@ func load(path string, stderr io.Writer) (*proxy.Runtime, error) {
 func serve(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	trace := fs.Bool("trace", false, "log every SIP message")
+	trace := fs.Bool("trace", false, "log every SIP message (includes Digest credentials; local debugging only)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
