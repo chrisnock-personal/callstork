@@ -57,6 +57,39 @@ func TestCheckExitCodes(t *testing.T) {
 	}
 }
 
+func TestCheckShowsRegistrations(t *testing.T) {
+	example, err := os.ReadFile("../../config/example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const commented = "    # register:\n    #   registrar: sip:sip.itsp.example:5061;transport=tls\n    #   username: '1234567'\n    #   password_env: ITSP_PASSWORD\n    #   expires: 600"
+	active := "    register:\n      registrar: sip:198.51.100.9:5061;transport=tls\n      username: '1234567'\n" +
+		"      password_env: ITSP_PASSWORD\n      expires: 600\n"
+	if !strings.Contains(string(example), commented) {
+		t.Fatal("example config has no commented register block")
+	}
+	path := write(t, strings.Replace(string(example), commented, active, 1))
+	code, out, _ := runCLI("check", path)
+	if code != 0 || !strings.Contains(out, "registration: peer=itsp registrar=sip:198.51.100.9:5061;transport=tls state=configured") {
+		t.Fatalf("exit %d, output:\n%s", code, out)
+	}
+	code, out, _ = runCLI("check", "--json", path)
+	var got struct {
+		Registrations []struct {
+			Peer      string `json:"peer"`
+			Registrar string `json:"registrar"`
+			State     string `json:"state"`
+		} `json:"registrations"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if code != 0 || len(got.Registrations) != 1 || got.Registrations[0].Peer != "itsp" ||
+		!strings.Contains(got.Registrations[0].State, "configured") {
+		t.Fatalf("JSON registrations: %+v", got.Registrations)
+	}
+}
+
 func TestCheckJSON(t *testing.T) {
 	path := write(t, "version: 1\nrules: []\n")
 	code, out, _ := runCLI("check", "--json", path)

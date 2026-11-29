@@ -42,12 +42,17 @@ peers:
   - name: itsp
     allow: [198.51.100.0/24]
     match_field: to_user
-    # Optional, not implemented in v1. Enable only for a real registration trunk.
+    # Optional registration trunk. The password is read from the named
+    # environment variable at run time; it is never written in this file.
+    # A registrar address is an implicit allowed source for this peer, so
+    # match_field: to_user is used for calls it delivers.
     # register:
-    #   registrar: sip:sip.itsp.example
+    #   registrar: sip:sip.itsp.example:5061;transport=tls
     #   username: '1234567'
     #   password_env: ITSP_PASSWORD
     #   expires: 600
+    #   outbound_proxy: sip:proxy.itsp.example:5060;transport=udp  # optional
+    #   contact_user: callstork                                    # optional
 
 # Evaluated in file order; first match wins. Captures and match.number always
 # operate on the normalised number (no leading '+').

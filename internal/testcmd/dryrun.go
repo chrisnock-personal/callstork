@@ -12,6 +12,7 @@ import (
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
+	"github.com/chrisnock-personal/callstork/internal/register"
 	"github.com/emiago/sipgo/sip"
 )
 
@@ -35,20 +36,21 @@ type RuleTrace struct {
 
 // Decision is the packet-free result of routing one number.
 type Decision struct {
-	Peer       string
-	Source     string
-	Number     string
-	ToUser     string
-	Normalised string
-	StripPlus  bool
-	Rules      []RuleTrace
-	Rule       string
-	Pool       string
-	Strategy   string
-	RequestURI string
-	Members    []string
-	Headers    []string
-	Captures   []string
+	Peer          string
+	Source        string
+	Number        string
+	ToUser        string
+	Normalised    string
+	StripPlus     bool
+	Rules         []RuleTrace
+	Rule          string
+	Pool          string
+	Strategy      string
+	RequestURI    string
+	Members       []string
+	Headers       []string
+	Captures      []string
+	Registrations []register.Status
 }
 
 // CompileForTest loads a config for use without opening sockets. An
@@ -124,6 +126,7 @@ func Decide(rt *proxy.Runtime, o Options) (*Decision, error) {
 	d := &Decision{
 		Peer: peer.Name, Source: o.From, Number: o.Number, ToUser: toUser,
 		Normalised: normalised, StripPlus: rt.StripPlus,
+		Registrations: proxy.ConfiguredRegistrations(rt),
 	}
 	var first *proxy.Rule
 	var firstCaps []string
@@ -242,6 +245,9 @@ func (d *Decision) fillAction(r *proxy.Rule, caps []string, dialled string) {
 // Write prints the decision as a human-readable explanation of every rule.
 func (d *Decision) Write(w io.Writer) {
 	fmt.Fprintln(w, "callstork test: dry run, no packets sent")
+	for _, r := range d.Registrations {
+		fmt.Fprintf(w, "registration: peer=%s registrar=%s state=%s\n", r.Peer, r.Registrar, r.State)
+	}
 	fmt.Fprintf(w, "peer: %s%s\n", d.Peer, sourceSuffix(d.Source))
 	fmt.Fprintf(w, "number: %s", d.Number)
 	if d.ToUser != d.Number {

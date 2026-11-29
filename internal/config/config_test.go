@@ -269,12 +269,25 @@ func TestStructureProblems(t *testing.T) {
 		{"overlapping peers", peerEnd,
 			peerEnd + "  - name: pbx\n    allow: [198.51.100.7]\n    match_field: to_user\n",
 			[]want{{Warning, `198.51.100.7/32 overlaps 198.51.100.0/24 of peer "itsp"`, "198.51.100.7"}}},
-		{"register not in v1", peerEnd,
-			peerEnd + "    register: { registrar: 'sip:sip.example', username: u, password_env: P }\n",
-			[]want{{Warning, "register is not implemented in v1", "register"}}},
+		{"complete register", peerEnd,
+			peerEnd + "  - name: carrier\n    allow: [203.0.113.0/24]\n    match_field: to_user\n" +
+				"    register: { registrar: 'sip:203.0.113.1', username: u, password_env: P, expires: 300 }\n",
+			[]want{}},
 		{"register without password_env", peerEnd,
-			peerEnd + "    register: { registrar: 'sip:sip.example', username: u }\n",
-			[]want{{Warning, "not implemented in v1", ""}, {Error, "register needs password_env", ""}}},
+			peerEnd + "  - name: carrier\n    allow: [203.0.113.0/24]\n    match_field: to_user\n" +
+				"    register: { registrar: 'sip:203.0.113.1', username: u, expires: 300 }\n",
+			[]want{{Error, "register needs password_env", ""}}},
+		{"register short expiry", peerEnd,
+			peerEnd + "  - name: carrier\n    allow: [203.0.113.0/24]\n    match_field: to_user\n" +
+				"    register: { registrar: 'sip:203.0.113.1', username: u, password_env: P, expires: 30 }\n",
+			[]want{{Error, "expires must be at least 60 seconds", "expires"}}},
+		{"register with hostname warns", peerEnd,
+			peerEnd + "  - name: carrier\n    allow: [203.0.113.0/24]\n    match_field: to_user\n" +
+				"    register: { registrar: 'sip:sip.example', username: u, password_env: P, expires: 300 }\n",
+			[]want{{Warning, "add the IPs it resolves to to peer allow", "registrar"}}},
+		{"register wants to_user", peerEnd,
+			peerEnd + "    register: { registrar: 'sip:198.51.100.1', username: u, password_env: P, expires: 300 }\n",
+			[]want{{Warning, "registers but uses match_field", "register"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -284,6 +297,26 @@ func TestStructureProblems(t *testing.T) {
 			y := strings.Replace(ok, c.from, c.to, 1)
 			expect(t, y, check(t, y), c.wants...)
 		})
+	}
+}
+
+func TestRegisterParsesAllFields(t *testing.T) {
+	const peerEnd = "    match_field: request_uri_user\n"
+	y := strings.Replace(fmt.Sprintf(base, okRule, ""), peerEnd, peerEnd+
+		"  - name: carrier\n    allow: [203.0.113.0/24]\n    match_field: to_user\n"+
+		"    register:\n      registrar: 'sips:sip.carrier.example:5061'\n      username: '1234567'\n"+
+		"      password_env: CARRIER_PASSWORD\n      expires: 600\n"+
+		"      outbound_proxy: 'sip:proxy.carrier.example:5060;transport=tcp'\n"+
+		"      contact_user: callstork\n", 1)
+	cfg, diags := Parse([]byte(y))
+	if cfg == nil {
+		t.Fatalf("parse failed: %s", dump(diags))
+	}
+	r := cfg.Peers[1].Register
+	if r == nil || r.Registrar.V != "sips:sip.carrier.example:5061" || r.Username.V != "1234567" ||
+		r.PasswordEnv.V != "CARRIER_PASSWORD" || r.Expires.V != 600 ||
+		r.OutboundProxy.V != "sip:proxy.carrier.example:5060;transport=tcp" || r.ContactUser.V != "callstork" {
+		t.Fatalf("register: %+v", r)
 	}
 }
 

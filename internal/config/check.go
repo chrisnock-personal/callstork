@@ -186,15 +186,34 @@ func (k *checker) peers() {
 			k.errf(pe.MatchField.Pos, path+".match_field", "peer %q: match_field must be request_uri_user or to_user, not %q", name, pe.MatchField.V)
 		}
 		if r := pe.Register; r != nil {
-			k.warnf(r.Pos, path+".register", "peer %q: register is not implemented in v1 and will be ignored (#11)", name)
-			if r.Registrar.Set {
+			if !r.Registrar.Set {
+				k.errf(r.Pos, path+".register.registrar", "peer %q: register needs a registrar URI", name)
+			} else {
 				k.sipURI(r.Registrar, path+".register.registrar", "registrar", nil)
+				var u sip.Uri
+				if sip.ParseUri(r.Registrar.V, &u) == nil {
+					if _, err := netip.ParseAddr(strings.Trim(u.Host, "[]")); err != nil {
+						k.warnf(r.Registrar.Pos, path+".register.registrar",
+							"peer %q: registrar host %q is a name; add the IPs it resolves to to peer allow", name, u.Host)
+					}
+				}
 			}
-			if !r.PasswordEnv.Set {
+			if !r.Username.Set || r.Username.V == "" {
+				k.errf(r.Pos, path+".register.username", "peer %q: register needs username", name)
+			}
+			if !r.PasswordEnv.Set || r.PasswordEnv.V == "" {
 				k.errf(r.Pos, path+".register.password_env", "peer %q: register needs password_env, the environment variable holding the password", name)
 			}
-			if r.Expires.Set && r.Expires.V < 60 {
+			if !r.Expires.Set || r.Expires.V < 60 {
 				k.errf(r.Expires.Pos, path+".register.expires", "peer %q: expires must be at least 60 seconds", name)
+			}
+			if r.OutboundProxy.Set {
+				k.sipURI(r.OutboundProxy, path+".register.outbound_proxy", "outbound_proxy", nil)
+			}
+			if pe.MatchField.Set && pe.MatchField.V != "to_user" {
+				k.warnf(r.Pos, path+".register",
+					"peer %q registers but uses match_field %q; inbound calls from the registrar are matched by the To user",
+					name, pe.MatchField.V)
 			}
 		}
 	}
