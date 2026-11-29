@@ -235,6 +235,37 @@ func (rt *Runtime) PeerFor(ip netip.Addr) *Peer {
 	return nil
 }
 
+// LANFor reports whether an address is one of our LAN-side addresses or a
+// configured pool member. Those are the far ends of a dialog we Record-Routed:
+// their in-dialog requests may come back through the leaf. Only literal IP
+// members are known here; a member named by hostname is not a source we can
+// check without a DNS lookup in the request path.
+func (rt *Runtime) LANFor(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	for _, pool := range rt.Pools {
+		for _, m := range pool.Members {
+			if a, err := netip.ParseAddr(m.URI.Host); err == nil && a.Unmap() == ip {
+				return true
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(rt.LAN.Listen)
+	if err != nil {
+		host = rt.LAN.Listen
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Unmap() == ip {
+		return true
+	}
+	host, _, err = net.SplitHostPort(rt.LAN.Advertise)
+	if err != nil {
+		host = rt.LAN.Advertise
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Unmap() == ip {
+		return true
+	}
+	return false
+}
+
 // Normalise applies strip_plus and strip_leading_zero to a dialled number.
 func (rt *Runtime) Normalise(n string) string {
 	if rt.StripPlus {

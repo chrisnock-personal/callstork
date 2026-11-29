@@ -257,6 +257,61 @@ func inDialog(req *sip.Request) bool {
 	return req.To() != nil && req.To().Params.Has("tag")
 }
 
+// routeOutcome is what to do with a request after the leaf's own Route headers
+// have been popped.
+type routeOutcome int
+
+const (
+	relayDialog routeOutcome = iota // a dialog we routed, from a known source
+	refusePeer                      // source is neither a peer nor a LAN-side address
+	noDialog                        // in-dialog, but we didn't Record-Route it
+	notAllowed                      // out-of-dialog, not a request for us
+)
+
+// dialogRoute is the has_totag() + loose_route() pattern from the reference
+// config, with the allowlist applied before relaying. Only a request in a
+// dialog we Record-Routed, from a peer or one of our LAN-side addresses, may go
+// out; anything else is answered locally and never forwarded.
+func (p *Proxy) dialogRoute(req *sip.Request, popped bool) routeOutcome {
+	if !inDialog(req) {
+		return notAllowed
+	}
+	if !popped {
+		return noDialog
+	}
+	host, _, err := net.SplitHostPort(req.Source())
+	if err != nil {
+		host = req.Source()
+	}
+	src, err := netip.ParseAddr(host)
+	if err != nil {
+		return refusePeer
+	}
+	rt := p.rt.Load()
+	if rt.PeerFor(src) == nil && !rt.LANFor(src) {
+		return refusePeer
+	}
+	return relayDialog
+}
+
+// allowDialog relays the request when it passes dialogRoute, otherwise it
+// answers it without forwarding. It reports whether the caller may relay.
+func (p *Proxy) allowDialog(req *sip.Request, tx sip.ServerTransaction, popped bool) bool {
+	switch p.dialogRoute(req, popped) {
+	case relayDialog:
+		return true
+	case refusePeer:
+		p.log.Info("refused in-dialog request", "from", req.Source(), "method", req.Method,
+			"call_id", callID(req))
+		respond(tx, req, 403, "Forbidden")
+	case noDialog:
+		respond(tx, req, 481, "Call/Transaction Does Not Exist")
+	case notAllowed:
+		respond(tx, req, 405, "Method Not Allowed", sip.NewHeader("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS"))
+	}
+	return false
+}
+
 // ---- requests ----
 
 func (p *Proxy) onInvite(req *sip.Request, tx sip.ServerTransaction) {
@@ -264,8 +319,10 @@ func (p *Proxy) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	if inDialog(req) {
-		p.popRoutes(req)
-		p.relay(req, tx)
+		popped := p.popRoutes(req)
+		if p.allowDialog(req, tx, popped) {
+			p.relay(req, tx)
+		}
 		return
 	}
 	_ = tx.Respond(sip.NewResponseFromRequest(req, 100, "Trying", nil))
@@ -313,8 +370,9 @@ func (p *Proxy) onAck(req *sip.Request, _ sip.ServerTransaction) {
 	if !p.guards(req, nil) {
 		return
 	}
-	if !p.popRoutes(req) && p.ours(req.Recipient) {
-		return // for a response the leaf sent itself: nothing to forward
+	popped := p.popRoutes(req)
+	if p.dialogRoute(req, popped) != relayDialog {
+		return // ACKs get no response: drop it instead
 	}
 	out := req.Clone()
 	decMaxForwards(out)
@@ -337,15 +395,17 @@ func (p *Proxy) onOther(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	popped := p.popRoutes(req)
-	if !popped && (!inDialog(req) || p.ours(req.Recipient)) {
-		switch {
-		case req.Method == sip.OPTIONS:
+	// Out-of-dialog OPTIONS to the leaf itself is answered here. Everything
+	// else has to pass the dialog and source checks before it is relayed.
+	if !inDialog(req) && !popped && p.ours(req.Recipient) {
+		if req.Method == sip.OPTIONS {
 			respond(tx, req, 200, "OK", sip.NewHeader("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS"))
-		case inDialog(req):
-			respond(tx, req, 481, "Call/Transaction Does Not Exist")
-		default:
+		} else {
 			respond(tx, req, 405, "Method Not Allowed", sip.NewHeader("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS"))
 		}
+		return
+	}
+	if !p.allowDialog(req, tx, popped) {
 		return
 	}
 	if req.Method == sip.BYE {
@@ -456,6 +516,8 @@ func (c *call) run(number string) {
 	}()
 
 	if rule.Pool == nil {
+		// A fixed target has no pool to fail over to: attempt() gets an empty
+		// failoverOn, so the r == next branch below is unreachable here.
 		var u sip.Uri
 		if err := sip.ParseUri(Expand(rule.Target, c.caps, nil), &u); err != nil {
 			result = "bad target"
@@ -652,6 +714,9 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		case <-deadlineT.C:
 			// No 18x within the setup deadline: end the call here.
 			mark(true)
+			if c.canceled {
+				return done // the caller already has its 487
+			}
 			if provisional {
 				sendCancel()
 			} else {
@@ -662,6 +727,9 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 
 		case <-ringT:
 			mark(true)
+			if c.canceled {
+				return done // the caller already has its 487
+			}
 			sendCancel()
 			respond(c.tx, c.req, 408, "Request Timeout")
 			return done
