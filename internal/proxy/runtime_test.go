@@ -84,6 +84,47 @@ func TestPeerFor(t *testing.T) {
 	}
 }
 
+func TestRegistrationCompilesAndRegistrarIsAnAllowedSource(t *testing.T) {
+	const peer = "  - { name: itsp, allow: [198.51.100.0/24], match_field: to_user }\n"
+	y := strings.Replace(lab, peer, peer+`  - name: carrier
+    allow: [203.0.113.0/24]
+    match_field: to_user
+    register:
+      registrar: 'sip:203.0.113.9:5061;transport=tls'
+      username: '1234567'
+      password_env: CARRIER_PASSWORD
+      expires: 600
+      outbound_proxy: 'sip:203.0.113.10:5060'
+      contact_user: callstork
+`, 1)
+	rt := compile(t, strings.Replace(y, "%LAN%", "6060", 1))
+	var carrier *Peer
+	for i := range rt.Peers {
+		if rt.Peers[i].Name == "carrier" {
+			carrier = &rt.Peers[i]
+		}
+	}
+	if carrier == nil || carrier.Registration == nil {
+		t.Fatal("carrier registration was not compiled")
+	}
+	r := carrier.Registration
+	if r.Username != "1234567" || r.PasswordEnv != "CARRIER_PASSWORD" || r.Expires != 600*time.Second ||
+		r.Transport != "tls" || r.OutboundProxy != "sip:203.0.113.10:5060" || r.ContactUser != "callstork" {
+		t.Fatalf("registration: %+v", r)
+	}
+	// The registrar itself can deliver calls even though it is outside allow.
+	if p := rt.PeerFor(netip.MustParseAddr("203.0.113.9")); p == nil || p.Name != "carrier" || !p.MatchToUser {
+		t.Fatalf("PeerFor(registrar) = %+v, want carrier/to_user", p)
+	}
+	if p := rt.PeerFor(netip.MustParseAddr("192.0.2.99")); p != nil {
+		t.Errorf("unrelated address matched %q", p.Name)
+	}
+	statuses := ConfiguredRegistrations(rt)
+	if len(statuses) != 1 || statuses[0].Peer != "carrier" || statuses[0].State == "" {
+		t.Fatalf("configured registrations: %+v", statuses)
+	}
+}
+
 func TestNormaliseAndMatch(t *testing.T) {
 	rt := labRuntime(t, "6060")
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "+447700900123", Host: "127.0.0.1"})

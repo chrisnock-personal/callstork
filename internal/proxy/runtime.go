@@ -16,6 +16,17 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
+// Registration is a peer's REGISTER binding, compiled from config.
+type Registration struct {
+	Registrar     string
+	Username      string
+	PasswordEnv   string
+	Expires       time.Duration
+	OutboundProxy string
+	ContactUser   string
+	Transport     string
+}
+
 // Socket is one listening address and what to advertise for it.
 type Socket struct {
 	Listen    string // ip:port to bind
@@ -42,9 +53,10 @@ type Runtime struct {
 }
 
 type Peer struct {
-	Name        string
-	Prefixes    []netip.Prefix
-	MatchToUser bool
+	Name         string
+	Prefixes     []netip.Prefix
+	MatchToUser  bool
+	Registration *Registration
 }
 
 type Rule struct {
@@ -122,6 +134,28 @@ func Compile(c *config.Config) (*Runtime, error) {
 				return nil, fmt.Errorf("peer %q: %w", p.Name.V, err)
 			}
 			peer.Prefixes = append(peer.Prefixes, pfx)
+		}
+		if r := p.Register; r != nil {
+			var u sip.Uri
+			if err := sip.ParseUri(r.Registrar.V, &u); err != nil {
+				return nil, fmt.Errorf("peer %q: registrar: %w", p.Name.V, err)
+			}
+			tr, err := uriTransport(u)
+			if err != nil {
+				return nil, fmt.Errorf("peer %q: registrar: %w", p.Name.V, err)
+			}
+			peer.Registration = &Registration{
+				Registrar: r.Registrar.V, Username: r.Username.V,
+				PasswordEnv: r.PasswordEnv.V, Expires: time.Duration(r.Expires.V) * time.Second,
+				OutboundProxy: r.OutboundProxy.V, ContactUser: r.ContactUser.V, Transport: tr,
+			}
+			// A registrar may deliver calls from its own address even when
+			// that address is not in allow. It is an implicit allowed source
+			// for this peer; match_field decides which part of the request
+			// carries the number.
+			if ip, err := netip.ParseAddr(strings.Trim(u.Host, "[]")); err == nil {
+				peer.Prefixes = append(peer.Prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+			}
 		}
 		rt.Peers = append(rt.Peers, peer)
 	}

@@ -8,12 +8,15 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/chrisnock-personal/callstork/internal/config"
+	"github.com/chrisnock-personal/callstork/internal/register"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 )
@@ -41,6 +44,10 @@ type Proxy struct {
 	ctx         context.Context
 	probeMu     sync.Mutex
 	probeCancel context.CancelFunc
+
+	regMu         sync.Mutex
+	regCancel     context.CancelFunc
+	registrations map[string]register.Status
 }
 
 // side is one of the leaf's two faces: a client bound to its socket.
@@ -156,6 +163,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 		}
 	}
 	p.startProbes(rt)
+	p.startRegistrations(rt)
 	p.startKeepAlives(ctx)
 	p.log.Info("listening", "peer", rt.Peer.Listen+"/"+rt.Peer.Transport,
 		"lan", rt.LAN.Listen+"/"+rt.LAN.Transport, "double_record_route", rt.DoubleRR)
@@ -178,7 +186,95 @@ func (p *Proxy) Reload(rt *Runtime) error {
 	}
 	p.rt.Store(rt)
 	p.startProbes(rt)
+	p.startRegistrations(rt)
 	return nil
+}
+
+// RegistrationStatuses reports the live state of every configured binding.
+// It is safe to call while the proxy is running; nothing here includes a
+// password.
+func (p *Proxy) RegistrationStatuses() []register.Status {
+	p.regMu.Lock()
+	defer p.regMu.Unlock()
+	out := make([]register.Status, 0, len(p.registrations))
+	for _, s := range p.registrations {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Peer < out[j].Peer })
+	return out
+}
+
+func (p *Proxy) startRegistrations(rt *Runtime) {
+	p.regMu.Lock()
+	if p.regCancel != nil {
+		p.regCancel()
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	p.regCancel = cancel
+	p.registrations = map[string]register.Status{}
+	for _, peer := range rt.Peers {
+		if peer.Registration == nil {
+			continue
+		}
+		r := peer.Registration
+		name := peer.Name
+		p.registrations[name] = register.Status{
+			Peer: name, Registrar: r.Registrar, State: "starting",
+		}
+		cfg := register.Config{
+			Peer: name, Registrar: r.Registrar, Username: r.Username,
+			PasswordEnv: r.PasswordEnv, Expires: r.Expires,
+			OutboundProxy: r.OutboundProxy, ContactUser: r.ContactUser,
+			Transport: r.Transport, Hostname: p.peer.sock.Advertise, Laddr: p.peer.laddr,
+		}
+		client := register.New(cfg, p.peer.client, p.log, func(s register.Status) {
+			p.regMu.Lock()
+			p.registrations[name] = s
+			p.regMu.Unlock()
+			// Structured log fields act as the metric: a log-based collector can
+			// count state transitions and last errors per peer without a secret.
+			p.log.Info("registration state", "metric", "callstork_registration_state",
+				"peer", s.Peer, "state", s.State, "registrar", s.Registrar,
+				"expires", s.Expires, "error", s.LastError)
+		})
+		go client.Run(ctx)
+	}
+	p.regMu.Unlock()
+}
+
+// ConfiguredRegistrationsFromConfig describes the bindings in cfg without
+// compiling or sending SIP. check uses it: a config can be valid but still
+// fail to compile because it needs an advertise address for 0.0.0.0.
+func ConfiguredRegistrationsFromConfig(cfg *config.Config) []register.Status {
+	out := []register.Status{}
+	if cfg == nil {
+		return out
+	}
+	for _, peer := range cfg.Peers {
+		if r := peer.Register; r != nil {
+			out = append(out, register.Status{
+				Peer: peer.Name.V, Registrar: r.Registrar.V,
+				State: "configured (run starts the binding)",
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Peer < out[j].Peer })
+	return out
+}
+
+// ConfiguredRegistrations describes the bindings in rt without sending SIP.
+// test uses this to expose registration state before run starts.
+func ConfiguredRegistrations(rt *Runtime) []register.Status {
+	out := []register.Status{}
+	for _, peer := range rt.Peers {
+		if r := peer.Registration; r != nil {
+			out = append(out, register.Status{
+				Peer: peer.Name, Registrar: r.Registrar, State: "configured (run starts the binding)",
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Peer < out[j].Peer })
+	return out
 }
 
 func (p *Proxy) startProbes(rt *Runtime) {

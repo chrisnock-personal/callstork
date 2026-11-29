@@ -98,11 +98,13 @@ type Peer struct {
 }
 
 type Register struct {
-	Pos         Pos
-	Registrar   Val[string]
-	Username    Val[string]
-	PasswordEnv Val[string]
-	Expires     Val[int]
+	Pos           Pos
+	Registrar     Val[string]
+	Username      Val[string]
+	PasswordEnv   Val[string]
+	Expires       Val[int]
+	OutboundProxy Val[string]
+	ContactUser   Val[string]
 }
 
 type Rule struct {
@@ -369,10 +371,12 @@ func (p *parser) peer(n *yaml.Node, path string) Peer {
 		"register": func(v *yaml.Node, s string) {
 			r := &Register{Pos: posOf(v)}
 			p.mapping(v, s, map[string]func(*yaml.Node, string){
-				"registrar":    func(v *yaml.Node, s string) { r.Registrar = p.str(v, s) },
-				"username":     func(v *yaml.Node, s string) { r.Username = p.str(v, s) },
-				"password_env": func(v *yaml.Node, s string) { r.PasswordEnv = p.str(v, s) },
-				"expires":      func(v *yaml.Node, s string) { r.Expires = p.integer(v, s) },
+				"registrar":      func(v *yaml.Node, s string) { r.Registrar = p.str(v, s) },
+				"username":       func(v *yaml.Node, s string) { r.Username = p.str(v, s) },
+				"password_env":   func(v *yaml.Node, s string) { r.PasswordEnv = p.str(v, s) },
+				"expires":        func(v *yaml.Node, s string) { r.Expires = p.integer(v, s) },
+				"outbound_proxy": func(v *yaml.Node, s string) { r.OutboundProxy = p.str(v, s) },
+				"contact_user":   func(v *yaml.Node, s string) { r.ContactUser = p.str(v, s) },
 			})
 			pe.Register = r
 		},

@@ -16,6 +16,7 @@ import (
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
+	"github.com/chrisnock-personal/callstork/internal/register"
 	"github.com/chrisnock-personal/callstork/internal/testcmd"
 	"github.com/emiago/sipgo/sip"
 )
@@ -113,13 +114,15 @@ func check(args []string, stdout, stderr io.Writer) int {
 			warns++
 		}
 	}
+	regs := proxy.ConfiguredRegistrationsFromConfig(cfg)
 	if *asJSON {
 		out := struct {
-			File     string        `json:"file"`
-			Errors   int           `json:"errors"`
-			Warnings int           `json:"warnings"`
-			Problems []config.Diag `json:"problems"`
-		}{path, errs, warns, diags}
+			File          string            `json:"file"`
+			Errors        int               `json:"errors"`
+			Warnings      int               `json:"warnings"`
+			Problems      []config.Diag     `json:"problems"`
+			Registrations []register.Status `json:"registrations"`
+		}{path, errs, warns, diags, regs}
 		if out.Problems == nil {
 			out.Problems = []config.Diag{}
 		}
@@ -131,6 +134,10 @@ func check(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s:%s\n", path, d)
 		}
 		fmt.Fprintf(stdout, "%s: %d error(s), %d warning(s)\n", path, errs, warns)
+		for _, r := range regs {
+			fmt.Fprintf(stdout, "registration: peer=%s registrar=%s state=%s\n",
+				r.Peer, r.Registrar, r.State)
+		}
 	}
 	if errs > 0 || (*strict && warns > 0) {
 		return 1
