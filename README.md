@@ -98,8 +98,10 @@ least-calls or first-available and OPTIONS health checks, serial failover with
 the 2 s attempt timer and the 8 s setup deadline, Record-Route (one header, or
 the RFC 5658 pair when the two sides use different sockets), loose routing of
 in-dialog requests, CANCEL, and the 483/513 guards. SIGHUP reloads the config
-without dropping calls; `--trace` logs every SIP message. When a listen address
-is `0.0.0.0`, set `advertise` to the IP to put in Via and Record-Route.
+without dropping calls; `--trace` logs every SIP message. That includes the
+Digest `Authorization` header (username and response hash, not the password),
+so keep trace logs local and short-lived. When a listen address is `0.0.0.0`,
+set `advertise` to the IP to put in Via and Record-Route.
 
 Each `listen` socket has a `transport`: `udp` (the default), `tcp` or `tls`.
 TLS sockets also need `cert_file` and `key_file`; sipgo holds one TLS config
@@ -123,8 +125,9 @@ reload. Digest auth supports MD5, MD5-sess, SHA-256 and SHA-256-sess with
 `qop=auth`, and 401/407 challenges. `check --json` and the `test` dry run show
 each binding's state; `run` logs every state change with structured fields
 (`metric=callstork_registration_state`, peer, state, error) for log-based
-metrics. No secret is logged. The registrar's IP is an implicit allowed source
-for that peer, so use `match_field: to_user` for calls it delivers.
+metrics. No secret is logged in normal operation; `--trace` is the exception
+(see above). The registrar's IP is an implicit allowed source for that peer,
+so use `match_field: to_user` for calls it delivers.
 
 ```sh
 ./callstork run tests/leaf-lab.yaml          # the lab config the wire tests use
