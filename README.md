@@ -14,6 +14,9 @@ each call to one member of a pool of PBXs. It is a transaction-stateful proxy, n
 a B2BUA: `From`/`To` and SDP are left alone, and `Record-Route` keeps it in the
 signalling path without requiring dialog-state lookup.
 
+Carrier-facing QA is still outstanding; the preparation and call-case checklist
+is [`docs/carrier-qa.md`](docs/carrier-qa.md).
+
 The project was called SIP Leaf while it was being designed. Its docs, tests
 and reference config still call the dispatcher role "the leaf": the peer-facing
 leaf in front of the PBXs.
