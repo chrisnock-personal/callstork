@@ -143,6 +143,13 @@ this trace with a `tcpdump` capture if wire fidelity matters:
 sudo tcpdump -ni lo 'udp port 6060 or udp port 6061 or udp port 5071 or udp port 5072' -w out/kamailio/capture.pcap
 ```
 
+## Not yet checked against a real carrier
+
+A PBX on the same LAN is not the same as a public SIP peer. The preparation
+and call-case checklist for issue #12 is in
+[`docs/carrier-qa.md`](../../docs/carrier-qa.md); nothing there has been run
+yet.
+
 ## Checked against a real PBX (2026-11-25)
 
 To repeat this against your own PBX, follow [`docs/real-pbx.md`](../../docs/real-pbx.md)
