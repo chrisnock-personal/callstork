@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CallStork web UI — mock-up</title>
+<style>
+:root {
+  --bg: #f6f4ef;
+  --surface: #ffffff;
+  --text: #1f2228;
+  --muted: #646a75;
+  --line: #d6d0c4;
+  --accent: #2f5d76;
+  --good: #256b46;
+  --warn: #8a5a00;
+  --bad: #9d2f2f;
+  --code: #f0eee8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121418; --surface: #1b1e24; --text: #e8eaee; --muted: #9aa1ae;
+    --line: #2f3440; --accent: #7fb4cf; --good: #76c49a; --warn: #e0b35c;
+    --bad: #ef9090; --code: #232832;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px 16px 48px; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; }
+h1 { font-size: 28px; margin: 8px 0 4px; }
+h2 { font-size: 19px; margin: 30px 0 10px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+h3 { font-size: 16px; margin: 18px 0 8px; }
+p.lead { color: var(--muted); max-width: 820px; }
+a { color: var(--accent); }
+.notice { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 12px 14px; margin: 16px 0; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+nav a { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; text-decoration: none; font-size: 13px; }
+.pill { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 12px; color: var(--muted); background: var(--bg); }
+.pill.good { color: var(--good); border-color: var(--good); }
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill.bad { color: var(--bad); border-color: var(--bad); }
+.pill.accent { color: var(--accent); border-color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.card h3 { margin-top: 0; }
+.metric { font-size: 26px; font-weight: 700; margin-top: 4px; }
+.metric small { font-size: 13px; font-weight: 400; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+code, pre { font-family: ui-monospace, "SF Mono", Consolas, monospace; }
+code { background: var(--code); border-radius: 4px; padding: 1px 4px; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 12px; }
+ ol.rules { list-style: none; margin: 0; padding: 0; }
+ol.rules li { border-bottom: 1px solid var(--line); padding: 9px 0; }
+ol.rules li:last-child { border-bottom: 0; }
+.rule-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.num { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; border-radius: 6px; background: var(--code); font-size: 12px; }
+.sub { color: var(--muted); font-size: 12px; }
+.field { margin: 10px 0; }
+.field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.field input, .field select {
+  display: block; width: 100%; padding: 7px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit;
+}
+.field.bad input, .field.bad select { border-color: var(--bad); }
+.field .hint { font-size: 12px; margin-top: 3px; }
+.field.bad .hint { color: var(--bad); }
+.messages { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.messages li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.messages li:last-child { border-bottom: 0; }
+.msg-error { color: var(--bad); }
+.msg-warn { color: var(--warn); }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.button { border: 1px solid var(--accent); color: var(--accent); border-radius: 7px; padding: 6px 11px; font-size: 13px; background: var(--surface); }
+.button.muted { border-color: var(--line); color: var(--muted); }
+.diff { font-size: 12px; }
+.diff .add { color: var(--good); }
+.diff .del { color: var(--bad); }
+.diff .ctx { color: var(--muted); }
+.ladder { display: grid; gap: 6px; font-size: 12px; }
+.ladder .row { display: grid; grid-template-columns: 86px 1fr 86px; align-items: center; gap: 8px; }
+.ladder .arrow { text-align: center; color: var(--accent); letter-spacing: 2px; }
+.ladder .t { color: var(--muted); font-family: ui-monospace, monospace; }
+.sign-in { max-width: 330px; }
+footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>CallStork web UI — mock-up</h1>
+  <p class="lead">
+    For <a href="https://github.com/chrisnock-personal/callstork/issues/14">issue #14</a>, whose first step is
+    “mock-up first, before building”. Static only: no scripts, no backend, no live data.
+    All values are illustrative; field names follow <code>config/example.yaml</code> and the CLI wording in the README.
+    Proposed API routes and screens are labelled <span class="pill">proposed</span>.
+  </p>
+  <nav aria-label="Mock-up sections">
+    <a href="#overview">Overview</a>
+    <a href="#config">Running config</a>
+    <a href="#edit">Edit + validation</a>
+    <a href="#apply">Apply + history</a>
+    <a href="#calls">Calls + ladder</a>
+    <a href="#access">Access + API</a>
+  </nav>
+
+  <section id="overview">
+    <h2>Overview — live state at a glance</h2>
+    <div class="grid">
+      <div class="card"><span class="pill">Config</span><div class="metric">v42 <small>loaded 10:41:06</small></div><div class="sub">source: <code>/etc/callstork/callstork.yaml</code></div></div>
+      <div class="card"><span class="pill">Listeners</span><div class="metric">2 <small>udp 0.0.0.0:5060</small></div><div class="sub">peer + LAN · single Record-Route</div></div>
+      <div class="card"><span class="pill good">Pool health</span><div class="metric">3 / 4 <small>members up</small></div><div class="sub">1 in cool-down until 10:42:11</div></div>
+      <div class="card"><span class="pill">Calls</span><div class="metric">7 <small>active · 1,204 today</small></div><div class="sub">2 setups waiting on a member</div></div>
+      <div class="card"><span class="pill good">Reload</span><div class="metric">clean <small>0 calls dropped</small></div><div class="sub">last reload 10:41:06, SIGHUP</div></div>
+      <div class="card"><span class="pill accent">Session</span><div class="metric">editor <small>view + edit role</small></div><div class="sub">read-only users see no Apply button</div></div>
+    </div>
+  </section>
+
+  <section id="config">
+    <h2>Running config — peers, rules, pools</h2>
+    <div class="two">
+      <div class="card">
+        <h3>Peers <span class="pill">2</span></h3>
+        <table>
+          <thead><tr><th>Name</th><th>Allow</th><th>match_field</th><th>Registration</th></tr></thead>
+          <tbody>
+            <tr><td><code>lab-uac</code></td><td><code>127.0.0.0/8</code></td><td><code>request_uri_user</code></td><td>—</td></tr>
+            <tr><td><code>itsp</code></td><td><code>198.51.100.0/24</code></td><td><code>to_user</code></td><td><span class="pill good">registered</span> 09:58</td></tr>
+          </tbody>
+        </table>
+        <p class="sub">Passwords are never shown: configuration stores only <code>password_env</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Defaults + listeners</h3>
+        <table>
+          <tbody>
+            <tr><th>strip_plus</th><td><code>true</code></td><th>max_forwards</th><td><code>70</code></td></tr>
+            <tr><th>attempt_timeout</th><td><code>2s</code></td><th>setup_deadline</th><td><code>8s</code></td></tr>
+            <tr><th>retry_after</th><td><code>30s</code></td><th>version</th><td><code>1</code></td></tr>
+            <tr><th>peer socket</th><td><code>udp 0.0.0.0:5060</code></td><th>LAN socket</th><td><code>udp 0.0.0.0:5060</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <h3>Rules — file order, first match wins</h3>
+      <ol class="rules">
+        <li>
+          <div class="rule-head"><span class="num">1</span><strong>lab-failover</strong><span class="pill">INVITE</span><span class="pill">pool: lab-failover</span></div>
+          <div class="sub">match <code>^44(7700900999)$</code> → rewrite <code>sip:0${1}@${selected_host}:${selected_port}</code></div>
+        </li>
+        <li>
+          <div class="rule-head"><span class="num">2</span><strong>test-line</strong><span class="pill">any method</span><span class="pill">fixed target</span></div>
+          <div class="sub">match <code>^447700900123$</code> → <code>sip:127.0.0.1:5072</code></div>
+        </li>
+        <li>
+          <div class="rule-head"><span class="num">3</span><strong>inbound-dids</strong><span class="pill">INVITE</span><span class="pill">pool: dids</span></div>
+          <div class="sub">match <code>^44(\d{10})$</code> → rewrite + <code>X-Inbound-Rule: inbound-dids</code></div>
+        </li>
+      </ol>
+      <p class="sub">No rule matches → <code>404</code>. Rows are draggable in the real UI; the number is the YAML order.</p>
+    </div>
+
+    <div class="two" style="margin-top:12px">
+      <div class="card">
+        <h3>Pool <code>dids</code></h3>
+        <p class="sub">strategy <code>least-calls</code> · failover on transport_error, timeout, 5xx · OPTIONS every 30s</p>
+        <table>
+          <thead><tr><th>Member</th><th>Health</th><th>Calls</th></tr></thead>
+          <tbody>
+            <tr><td><code>sip:127.0.0.1:5071</code></td><td><span class="pill good">up</span></td><td>3</td></tr>
+            <tr><td><code>sip:127.0.0.1:5072</code></td><td><span class="pill warn">cool-down</span></td><td>0</td></tr>
+            <tr><td><code>sips:192.0.2.9:5061</code></td><td><span class="pill good">up</span></td><td>2</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Pool <code>lab-failover</code></h3>
+        <p class="sub">strategy <code>first-available</code> · passive health · cool-down 30s</p>
+        <table>
+          <thead><tr><th>Member</th><th>Priority</th><th>Health</th><th>Calls</th></tr></thead>
+          <tbody>
+            <tr><td><code>sip:127.0.0.1:5071</code></td><td>10</td><td><span class="pill good">up</span></td><td>1</td></tr>
+            <tr><td><code>sip:127.0.0.1:5072</code></td><td>5</td><td><span class="pill good">up</span></td><td>1</td></tr>
+            <tr><td><code>sip:[::1]:5071;transport=tcp</code></td><td>1</td><td><span class="pill bad">down</span></td><td>0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="edit">
+    <h2>Edit + validate — the same checks as <code>callstork check</code></h2>
+    <div class="two">
+      <div class="card">
+        <h3>Rule editor <span class="pill">draft v43</span></h3>
+        <div class="field">
+          <label for="rule-name">name</label>
+          <input id="rule-name" value="catch-all">
+        </div>
+        <div class="field">
+          <label for="rule-methods">match.methods</label>
+          <input id="rule-methods" value="INVITE">
+        </div>
+        <div class="field bad">
+          <label for="rule-number">match.number (regex)</label>
+          <input id="rule-number" value="^44(\d{10})$">
+          <div class="hint">warning: shadowed by rule 3 <code>inbound-dids</code> for the same numbers</div>
+        </div>
+        <div class="field">
+          <label for="rule-pool">action.pool</label>
+          <input id="rule-pool" value="dids">
+        </div>
+        <div class="field bad">
+          <label for="rule-timeout">pool.attempt_timeout (draft pool edit)</label>
+          <input id="rule-timeout" value="2">
+          <div class="hint">error: expected a duration such as <code>2s</code>, got <code>2</code></div>
+        </div>
+        <div class="bar"><span class="button">Validate draft</span><span class="button muted">Discard draft</span></div>
+      </div>
+      <div class="card">
+        <h3>Inline diagnostics <span class="pill bad">1 error</span> <span class="pill warn">1 warning</span></h3>
+        <ul class="messages">
+          <li class="msg-error"><code>config.yaml:71:24: error: attempt_timeout: invalid duration "2"</code></li>
+          <li class="msg-warn"><code>config.yaml:44:5: warning: rule "catch-all" is shadowed by rule 3 "inbound-dids" for numbers matching ^44\d{10}$</code></li>
+          <li class="sub">Same <code>file:line:column: severity: message</code> format as <code>callstork check --strict</code>; warnings fail under strict mode.</li>
+        </ul>
+        <h3>Dry run — preview a number</h3>
+        <div class="field">
+          <label for="dry-peer">peer</label>
+          <select id="dry-peer"><option>itsp</option><option>lab-uac</option></select>
+        </div>
+        <div class="field">
+          <label for="dry-number">number</label>
+          <input id="dry-number" value="447700900123">
+        </div>
+        <pre>peer        itsp
+number      447700900123
+1 lab-failover   no match: ^44(7700900999)$
+2 test-line      MATCH
+3 inbound-dids   skipped: first match wins
+rule        test-line
+target      sip:127.0.0.1:5072
+rewritten   sip:447700900123@127.0.0.1:5072</pre>
+        <p class="sub">Illustrative output in the shape of <code>callstork test --peer itsp &lt;number&gt;</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="apply">
+    <h2>Apply + history — write YAML, reload, roll back</h2>
+    <div class="card">
+      <h3>Pending change <span class="pill warn">1 error blocks Apply</span></h3>
+      <div class="bar">
+        <span class="button">Write YAML</span>
+        <span class="pill">→</span>
+        <span class="button">Reload in place (SIGHUP)</span>
+        <span class="pill">→</span>
+        <span class="pill good">no call dropped</span>
+      </div>
+      <p class="sub">A reload changes rules and pools without dropping calls. Changing a listen address, transport or TLS files needs a restart and is rejected on reload; the UI would show that as a restart-required banner before Apply.</p>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Version history</h3>
+      <table>
+        <thead><tr><th>Version</th><th>When</th><th>By</th><th>Change</th><th>Diff</th><th></th></tr></thead>
+        <tbody>
+          <tr><td>v43 <span class="pill">draft</span></td><td>now</td><td>editor</td><td>add catch-all rule; change attempt_timeout</td><td><a href="#diff">view diff</a></td><td><span class="button muted">Discard</span></td></tr>
+          <tr><td>v42 <span class="pill good">live</span></td><td>10:41</td><td>editor</td><td>add <code>X-Inbound-Rule</code></td><td><a href="#diff">view diff</a></td><td><span class="button muted">Roll back to here</span></td></tr>
+          <tr><td>v41</td><td>09:57</td><td>admin</td><td>register <code>itsp</code></td><td><a href="#diff">view diff</a></td><td><span class="button muted">Roll back to here</span></td></tr>
+        </tbody>
+      </table>
+      <pre id="diff" class="diff"><span class="ctx">@@ rules @@</span>
+<span class="ctx">   - name: inbound-dids</span>
+<span class="add">+ - name: catch-all</span>
+<span class="add">+   match: { methods: [INVITE], number: '^44(\d{10})$' }</span>
+<span class="add">+   action: { pool: dids }</span>
+<span class="ctx">@@ pools.dids @@</span>
+<span class="del">-   attempt_timeout: 2s</span>
+<span class="add">+   attempt_timeout: 2</span></pre>
+    </div>
+  </section>
+
+  <section id="calls">
+    <h2>Recent calls + ladder view</h2>
+    <div class="card">
+      <h3>Calls <span class="pill">illustrative rows</span></h3>
+      <table>
+        <thead><tr><th>Time</th><th>Number</th><th>Rule</th><th>Member tried</th><th>Outcome</th><th>Setup</th><th>Ringing</th><th>Total</th></tr></thead>
+        <tbody>
+          <tr><td>10:42:09</td><td>447700900123</td><td>test-line</td><td>127.0.0.1:5072</td><td><span class="pill good">200</span></td><td>0.08s</td><td>4.2s</td><td>12.6s</td></tr>
+          <tr><td>10:41:55</td><td>447700900999</td><td>lab-failover</td><td>5071 → 5072</td><td><span class="pill warn">503 after failover</span></td><td>2.01s + 2.02s</td><td>—</td><td>4.1s</td></tr>
+          <tr><td>10:41:31</td><td>447700900456</td><td>inbound-dids</td><td>192.0.2.9:5061</td><td><span class="pill good">200</span></td><td>0.11s</td><td>1.7s</td><td>8.4s</td></tr>
+          <tr><td>10:40:58</td><td>447700900123</td><td>test-line</td><td>127.0.0.1:5072</td><td><span class="pill">486</span></td><td>0.07s</td><td>0.4s</td><td>0.6s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>Ladder — one call from its verbatim trace</h3>
+      <p class="sub">A static rendering of the trace shape; no live capture is loaded in this mock-up.</p>
+      <div class="ladder" role="img" aria-label="SIP ladder: caller to CallStork to PBX, INVITE 100 Trying 180 Ringing 200 OK ACK and BYE">
+        <div class="row"><span class="t">10:42:09.011</span><span>caller → leaf <code>INVITE 447700900123</code></span><span class="arrow">───▶</span></div>
+        <div class="row"><span class="t">.012</span><span class="arrow">◀───</span><span>leaf → caller <code>100 Trying</code></span></div>
+        <div class="row"><span class="t">.013</span><span>leaf → 5072 <code>INVITE 447700900123</code></span><span class="arrow">───▶</span></div>
+        <div class="row"><span class="t">.088</span><span class="arrow">◀───</span><span>5072 → leaf <code>180 Ringing</code></span></div>
+        <div class="row"><span class="t">4.301</span><span class="arrow">◀───</span><span>5072 → leaf <code>200 OK</code></span></div>
+        <div class="row"><span class="t">4.302</span><span class="arrow">───▶</span><span>leaf → caller <code>200 OK</code></span></div>
+        <div class="row"><span class="t">4.318</span><span>caller → 5072 via leaf <code>ACK</code></span><span class="arrow">───▶</span></div>
+        <div class="row"><span class="t">12.588</span><span>caller → 5072 via leaf <code>BYE</code></span><span class="arrow">───▶</span></div>
+      </div>
+      <p class="sub">Branch IDs and tags are redacted in the mock-up; the real view reads them from the stored trace.</p>
+    </div>
+  </section>
+
+  <section id="access">
+    <h2>Sign-in, roles and API surface</h2>
+    <div class="two">
+      <div class="card sign-in">
+        <h3>Sign in <span class="pill">proposed</span></h3>
+        <div class="field"><label for="user">username</label><input id="user" value="editor"></div>
+        <div class="field"><label for="pass">password</label><input id="pass" value="••••••••"></div>
+        <div class="bar"><span class="button">Sign in</span><span class="pill">or SSO</span></div>
+        <p class="sub">Two roles: <span class="pill accent">view</span> reads config, health and calls; <span class="pill accent">edit</span> can validate, apply and roll back. Tokens are scoped to one role; no password is shown anywhere in the UI.</p>
+      </div>
+      <div class="card">
+        <h3>API for everything the UI does <span class="pill">proposed — not implemented</span></h3>
+        <table>
+          <thead><tr><th>Method</th><th>Route</th><th>Used by</th></tr></thead>
+          <tbody>
+            <tr><td>GET</td><td><code>/api/v1/config</code></td><td>Running config + health</td></tr>
+            <tr><td>POST</td><td><code>/api/v1/config/validate</code></td><td>Draft validation, shadow warnings</td></tr>
+            <tr><td>POST</td><td><code>/api/v1/config/apply</code></td><td>Write YAML + in-place reload</td></tr>
+            <tr><td>GET</td><td><code>/api/v1/config/versions</code></td><td>History and diffs</td></tr>
+            <tr><td>POST</td><td><code>/api/v1/config/rollback/{version}</code></td><td>Rollback</td></tr>
+            <tr><td>POST</td><td><code>/api/v1/test/number</code></td><td>Dry run preview</td></tr>
+            <tr><td>GET</td><td><code>/api/v1/calls</code></td><td>Recent calls and timings</td></tr>
+            <tr><td>GET</td><td><code>/api/v1/calls/{id}/ladder</code></td><td>Ladder from stored trace</td></tr>
+            <tr><td>POST</td><td><code>/api/v1/auth/login</code></td><td>View/edit session</td></tr>
+          </tbody>
+        </table>
+        <p class="sub">Every UI action maps to one route; edit routes require the edit role. The real auth design is still open.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Mock-up for <a href="https://github.com/chrisnock-personal/callstork/issues/14">callstork#14</a>.
+    Static, illustrative data only; no scripts, no network loads, no implementation.
+  </footer>
+</main>
+</body>
+</html>
