@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Kamailio image
-        run: podman pull -q ghcr.io/kamailio/kamailio-ci:latest
+        run: podman pull -q ghcr.io/kamailio/kamailio-ci:6.1.6
       - name: Reference suite (${{ matrix.mode }} Record-Route)
         run: REF_MODE=${{ matrix.mode }} tests/run_ref_suite.sh out/kamailio-${{ matrix.mode }}
       - name: Keep the traces
