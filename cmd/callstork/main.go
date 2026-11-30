@@ -10,14 +10,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
 	"github.com/chrisnock-personal/callstork/internal/register"
 	"github.com/chrisnock-personal/callstork/internal/testcmd"
+	"github.com/chrisnock-personal/callstork/internal/webui"
 	"github.com/emiago/sipgo/sip"
 )
 
@@ -31,7 +35,7 @@ const usage = `Usage:
   callstork test [--numbers file.yaml] <config.yaml>
   callstork test [--scenarios dir] [--harness path] [--out dir]
                  [--lan-port port] [--binary path] <config.yaml>
-  callstork run [--trace] <config.yaml>
+  callstork run [--trace] [--web-listen addr] [--web-token-env NAME] <config.yaml>
   callstork version
 
 check validates a config file and reports every problem as
@@ -50,6 +54,11 @@ run starts the proxy. It refuses a config with errors. SIGHUP reloads the
 config (rules, peers, pools) without dropping calls; SIGINT or SIGTERM stops
 it. --trace logs every SIP message sent and received, including Digest
 credentials; use it only for short local debugging sessions.
+
+--web-listen starts the read-only web UI on addr (for example 127.0.0.1:8080).
+It requires a bearer token from the environment variable named by
+--web-token-env (default CALLSTORK_UI_TOKEN); without one, run refuses to
+start the UI. The UI is disabled unless --web-listen is given.
 `
 
 func main() {
@@ -262,6 +271,8 @@ func serve(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	trace := fs.Bool("trace", false, "log every SIP message (includes Digest credentials; local debugging only)")
+	webListen := fs.String("web-listen", "", "listen address for the read-only web UI (empty disables it)")
+	webTokenEnv := fs.String("web-token-env", "CALLSTORK_UI_TOKEN", "environment variable holding the web UI bearer token")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -309,9 +320,41 @@ func serve(args []string, stderr io.Writer) int {
 			log.Info("config reloaded", "file", path)
 		}
 	}()
+	var web *http.Server
+	if *webListen != "" {
+		token := os.Getenv(*webTokenEnv)
+		if token == "" {
+			fmt.Fprintf(stderr, "callstork: %s is empty; set a web UI token\n", *webTokenEnv)
+			return 1
+		}
+		handler, err := webui.New(p.Snapshot, token)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: %v\n", err)
+			return 1
+		}
+		ln, err := net.Listen("tcp", *webListen)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: web UI %s: %v\n", *webListen, err)
+			return 1
+		}
+		web = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := web.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("web UI stopped", "error", err)
+			}
+		}()
+		log.Info("web UI listening", "address", *webListen)
+	}
 	if err := p.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "callstork: %v\n", err)
 		return 1
+	}
+	if web != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := web.Shutdown(shutdownCtx); err != nil {
+			log.Error("web UI shutdown", "error", err)
+		}
 	}
 	return 0
 }
