@@ -28,7 +28,7 @@ with a SIP service already on 5060:
 
 ```sh
 podman run --rm --network=host \
-  -v "$PWD:/repo:ro,Z" ghcr.io/kamailio/kamailio-ci:latest \
+  -v "$PWD:/repo:ro,Z" ghcr.io/kamailio/kamailio-ci:6.1.6 \
   -f /repo/reference/kamailio/kamailio.cfg -w /repo/reference/kamailio \
   -A PEER_PORT=6060 -A LAN_PORT=6061 -e
 ```
