@@ -121,7 +121,7 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
     <div class="grid">
       <div class="card"><span class="pill">Config</span><div class="metric">v42 <span class="pill">proposed</span> <small>loaded 10:41:06</small></div><div class="sub">source: <code>/etc/callstork/config.yaml</code> (illustrative path)</div></div>
       <div class="card"><span class="pill">Listeners</span><div class="metric">1 socket <small>udp 0.0.0.0:5060</small></div><div class="sub">peer + LAN share the address · <code>advertise: 192.0.2.10</code> · one Record-Route</div></div>
-      <div class="card"><span class="pill good">Pool health</span><div class="metric">2 / 4 <small>members up</small></div><div class="sub">1 in cool-down until 10:42:11 · 1 down (probe failed)</div></div>
+      <div class="card"><span class="pill warn">Pool health</span><div class="metric">2 / 4 <small>members up</small></div><div class="sub">1 in cool-down until 10:42:11 · 1 down (probe failed)</div></div>
       <div class="card"><span class="pill">Calls</span><div class="metric">7 <small>active · 1,204 today</small></div><div class="sub">2 setups waiting on a member</div></div>
       <div class="card"><span class="pill">Reload</span><div class="metric">clean <small>0 calls dropped</small></div><div class="sub">example: last reload 10:41:06, SIGHUP</div></div>
       <div class="card"><span class="pill accent">Session</span><div class="metric">editor <small>view + edit role</small></div><div class="sub">read-only users would see no Apply button</div></div>
@@ -170,7 +170,7 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
           <div class="sub">match <code>^447700900123$</code> → <code>sip:127.0.0.1:5072</code></div>
         </li>
         <li>
-          <div class="rule-head"><span class="num">3</span><span class="handle" title="Drag to reorder" aria-label="Drag rule 3 to reorder">⠿</span><span class="button muted" aria-label="Move rule 3 up">↑</span><span class="button muted" aria-label="Move rule 3 down">↓</span><strong>inbound-dids</strong><span class="pill">INVITE</span><span class="pill">pool: dids</span></div>
+          <div class="rule-head"><span class="num">3</span><span class="handle" title="Drag to reorder" aria-label="Drag rule 3 to reorder">⠿</span><span class="button muted" aria-label="Move rule 3 up">↑</span><span class="button muted" aria-label="Move rule 3 down" aria-disabled="true">↓</span><strong>inbound-dids</strong><span class="pill">INVITE</span><span class="pill">pool: dids</span></div>
           <div class="sub">match <code>^44(\d{10})$</code> → rewrite + <code>X-Inbound-Rule: inbound-dids</code></div>
         </li>
       </ol>
@@ -197,7 +197,7 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
         <table>
           <thead><tr><th>Member</th><th>Priority</th><th>Health</th><th>Calls</th></tr></thead>
           <tbody>
-            <tr><td><code>sip:127.0.0.1:5071</code></td><td>10</td><td><span class="pill good">up</span></td><td>1</td></tr>
+            <tr><td><code>sip:127.0.0.1:5071</code></td><td>10</td><td><span class="pill good">up</span></td><td>3</td></tr>
             <tr><td><code>sip:127.0.0.1:5072</code></td><td>5</td><td><span class="pill warn">cool-down</span></td><td>0</td></tr>
             <tr><td><code>sip:[::1]:5071;transport=tcp</code></td><td>1</td><td><span class="pill bad">down</span></td><td>0</td></tr>
           </tbody>
@@ -263,7 +263,7 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
           <label for="peer-expires">register.expires</label>
           <input id="peer-expires" value="600">
         </div>
-        <div class="bar"><span class="button muted">Discard draft</span></div>
+        <div class="bar"><span class="button">Validate draft</span><span class="button muted">Discard draft</span></div>
       </div>
     </div>
 
@@ -295,19 +295,21 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
         <table>
           <thead><tr><th>Members (URI)</th><th>Priority</th></tr></thead>
           <tbody>
-            <tr><td><code>sip:127.0.0.1:5071</code></td><td><input aria-label="Priority for sip:127.0.0.1:5071" value="10" size="3"></td></tr>
-            <tr><td><code>sip:127.0.0.1:5072</code></td><td><input aria-label="Priority for sip:127.0.0.1:5072" value="5" size="3"></td></tr>
-            <tr><td><code>sips:192.0.2.9:5061</code></td><td><input aria-label="Priority for sips:192.0.2.9:5061" value="1" size="3"></td></tr>
+            <tr><td><code>sip:127.0.0.1:5071</code></td><td><input aria-label="Priority for sip:127.0.0.1:5071" placeholder="—" size="3"></td></tr>
+            <tr><td><code>sip:127.0.0.1:5072</code></td><td><input aria-label="Priority for sip:127.0.0.1:5072" placeholder="—" size="3"></td></tr>
+            <tr><td><code>sips:192.0.2.9:5061</code></td><td><input aria-label="Priority for sips:192.0.2.9:5061" placeholder="—" size="3"></td></tr>
+            <tr><td><code>sip:[::1]:5071;transport=tcp</code></td><td><input aria-label="Priority for sip:[::1]:5071;transport=tcp" placeholder="—" size="3"></td></tr>
           </tbody>
         </table>
+        <p class="sub">These are the four <code>dids</code> members shown above, in YAML order. <code>priority</code> is unset here (least-calls ignores it); the 10 / 5 / 1 values belong to <code>lab-failover</code>.</p>
         <div class="bar"><span class="button muted">Add member</span><span class="button muted">Discard draft</span></div>
       </div>
       <div class="card">
         <h3>Inline diagnostics <span class="pill bad">1 error</span> <span class="pill warn">1 warning</span></h3>
         <ul class="messages">
-          <li class="msg-error"><code>config.yaml:97:22: error: pools.dids.attempt_timeout must be a positive duration such as 2s or 500ms, not "2"</code></li>
-          <li class="msg-warn"><code>config.yaml:95:9: warning: rule "catch-all" may be shadowed: rule "inbound-dids" (line 79) comes first and also matches numbers like 440000000000</code></li>
-          <li class="sub">Same <code>file:line:column: severity: message</code> format as <code>callstork check --json --strict</code>. Line numbers are illustrative, based on <code>config/example.yaml</code>: <code>attempt_timeout</code> is at line 97, and the catch-all rule is inserted after <code>inbound-dids</code>.</li>
+          <li class="msg-error"><code>config.yaml:103:22: error: pools.dids.attempt_timeout must be a positive duration such as 2s or 500ms, not "2"</code></li>
+          <li class="msg-warn"><code>config.yaml:95:9: warning: rule "catch-all" may be shadowed: rule "inbound-dids" (line 78) comes first and also matches numbers like 440000000000</code></li>
+          <li class="sub">Same <code>file:line:column: severity: message</code> format as <code>callstork check --strict</code> (<code>--json</code> prints JSON instead). Line numbers follow this draft: the six-line catch-all rule is inserted after <code>inbound-dids</code>, moving <code>attempt_timeout</code> from line 97 of <code>config/example.yaml</code> to line 103, and the warning cites the earlier rule's <code>name</code> at line 78.</li>
         </ul>
         <h3>Dry run — preview a number</h3>
         <div class="field">
@@ -321,16 +323,16 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
         <pre>callstork test: dry run, no packets sent
 registration: peer=itsp registrar=sip:sip.itsp.example:5061;transport=tls state=registered
 peer: itsp
-number: 447700900456
+number: 447700900456 -> 447700900456 (strip_plus=true)
 rule 1 "lab-failover": number "447700900456" does not match /^44(7700900999)$/
 rule 2 "test-line": number "447700900456" does not match /^447700900123$/
 rule 3 "inbound-dids": matched
 captures: 7700900456
 request_uri: sip:07700900456@127.0.0.1:5071
 pool: dids (strategy least-calls)
-members in order: 127.0.0.1:5071, 192.0.2.9:5061, [::1]:5071
+members in order: 127.0.0.1:5071, 127.0.0.1:5072, 192.0.2.9:5061, [::1]:5071
 add_header: X-Inbound-Rule: inbound-dids</pre>
-        <p class="sub">Illustrative output in the exact shape of <code>callstork test --peer itsp &lt;number&gt;</code>, from <code>internal/testcmd/dryrun.go</code>. The dry run starts with fresh member state, so it lists every configured member; live health is shown in the pools above.</p>
+        <p class="sub">Illustrative output in the exact shape of <code>callstork test --peer itsp &lt;number&gt;</code>, from <code>internal/testcmd/dryrun.go</code>. The dry run orders members with fresh state, so all four <code>dids</code> members appear even though two are unhealthy in the running pools above; that live health is per member key and shared across pools.</p>
       </div>
     </div>
   </section>
@@ -352,7 +354,7 @@ add_header: X-Inbound-Rule: inbound-dids</pre>
       <p class="sub">Greyed steps are disabled in this draft, not results that happened. The green pill is the expected outcome of a successful reload. Warnings <strong>would</strong> block Apply here because the screen mirrors <code>check --strict</code>: under plain <code>callstork check</code> a warning alone would not fail. This draft has one error and one warning, so Apply is disabled.</p>
     </div>
     <div class="notice bad" role="status">
-      <span class="pill bad">Reload failed (illustrative)</span> <code>reload rejected: listen.transport change requires a restart; running config v42 unchanged</code>. The proposed UI would keep the last good config loaded, show the checker's error/warning lines and leave Apply available after the draft is corrected.
+      <span class="pill bad">Reload failed (illustrative)</span> <code>listen addresses or transports changed: restart to apply them</code>. The proposed UI would keep the last good config (v42) loaded, show the real reload error above and leave Apply available after the draft is corrected.
     </div>
     <div class="card dialog" role="dialog" aria-label="Confirm rollback (proposed)">
       <h3>Confirm rollback <span class="pill">proposed</span></h3>
