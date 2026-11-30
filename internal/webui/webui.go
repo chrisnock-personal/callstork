@@ -21,8 +21,8 @@ func New(snapshot func() proxy.Snapshot, token string) (http.Handler, error) {
 	if token == "" {
 		return nil, errors.New("webui: empty token")
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		enc := json.NewEncoder(w)
@@ -31,16 +31,30 @@ func New(snapshot func() proxy.Snapshot, token string) (http.Handler, error) {
 			http.Error(w, "encoding snapshot", http.StatusInternalServerError)
 		}
 	})
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
+	mux := http.NewServeMux()
+	// Only the JSON API needs the token. The page is static and holds no
+	// secrets; it asks the user for the token and sends it to the API.
+	mux.Handle("/api/v1/", &auth{next: api, token: token})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(page))
 	})
-	return &auth{next: mux, token: token}, nil
+	return securityHeaders(mux), nil
+}
+
+// securityHeaders sets a restrictive policy on every response: the page may
+// only run its own inline script and style, and never be framed or leak
+// the referrer.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 type auth struct {

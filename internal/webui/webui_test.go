@@ -22,12 +22,10 @@ func TestRequiresToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/api/v1/config"} {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusUnauthorized {
-			t.Errorf("%s without token: %d, want 401", path, rec.Code)
-		}
+	rec0 := httptest.NewRecorder()
+	h.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+	if rec0.Code != http.StatusUnauthorized {
+		t.Errorf("/api/v1/config without token: %d, want 401", rec0.Code)
 	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
@@ -77,17 +75,29 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 }
 
-func TestPageRequiresToken(t *testing.T) {
+func TestPageNeedsNoToken(t *testing.T) {
 	h, err := New(func() proxy.Snapshot { return proxy.Snapshot{} }, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>CallStork") {
-		t.Fatalf("page: status %d, body %q", rec.Code, rec.Body.String())
+		t.Fatalf("page without token: status %d, body %q", rec.Code, rec.Body.String())
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+		t.Errorf("CSP missing or weak: %q", csp)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("/nope: %d, want 404", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), "secret") {
 		t.Fatal("the token appears in the page")

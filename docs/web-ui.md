@@ -11,8 +11,9 @@ callstork run --web-listen 127.0.0.1:8080 /etc/callstork/config.yaml
 ```
 
 `--web-token-env NAME` uses another environment variable instead. `run` refuses
-to start the UI when that variable is empty. Prefer a loopback address; if the
-UI must be reachable from another host, put TLS in front of it and keep the
+to start the UI when that variable is empty. Prefer a loopback address. The UI has no TLS of its own, so
+the token travels in clear on any network it is exposed to. If it must be
+reachable from another host, put a TLS proxy in front of it first, and keep the
 token out of URLs and logs.
 
 Open `http://127.0.0.1:8080/` and paste the token into the page. The page keeps
@@ -24,8 +25,11 @@ it in `sessionStorage` for the tab and sends it as `Authorization: Bearer`.
   state), rules in order, pools with per-member health and answered-call counts,
   and registration state.
 
-Both the route and the page return `Cache-Control: no-store`. Every response
-requires the bearer token.
+The API returns `Cache-Control: no-store` and requires the bearer token. The
+page itself (`GET /`) is static, holds no config or secrets, and loads without
+a token; it sends the token only to the API. Every response carries
+`Content-Security-Policy`, `X-Frame-Options: DENY`, `Referrer-Policy:
+no-referrer` and `X-Content-Type-Options: nosniff`.
 
 Secrets are never returned: a registration shows only `password_env`, the name
 of the environment variable the process reads, not its value. The JSON also
