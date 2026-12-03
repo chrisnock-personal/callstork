@@ -68,6 +68,39 @@ The verbatim SIP message follows; `endpoint=` identifies which fixture sent or r
 redacted by default: use a lab number range. If a scenario is shared outside
 the lab, strip `From`, `To`, `P-Asserted-Identity` and SDP addresses first.
 
+## Compare with the Kamailio reference
+
+`tests/tools/trace_diff.py` compares two directories of `<scenario>.sip.txt`
+traces (the files written by `run_ref_suite.sh` and `run_leaf_suite.sh`):
+
+```sh
+python3 tests/tools/trace_diff.py \
+  --reference traces/kamailio --leaf out/leaf-single
+python3 tests/tools/trace_diff.py \
+  --reference traces/kamailio-double --leaf out/leaf-double
+```
+
+It normalises what changes between runs (branches, tags, Call-ID, CSeq
+numbers, Content-Length, timestamps and the caller's ephemeral port), ignores
+headers that are allowed to differ (Server, User-Agent, reason phrases), and
+compares the message sequence: direction, recording endpoint, method and
+Request-URI or status code, Via count, Record-Route, Route, Contact,
+Max-Forwards and Retry-After. `;lr=on` and the implicit UDP transport of a
+`sip:` URI are treated as their equivalent short forms. Differences are shown
+as a unified diff; the exit status is 1 if any scenario differs. A scenario
+the reference has no capture for (the four product-only ones, and one the
+double suite never captured) is reported as SKIP.
+
+CI runs the comparison after each leaf suite. The accepted differences are
+listed with their reason in `tests/trace_diff_single.json` and
+`tests/trace_diff_double.json`, passed with `--baseline`. The job still fails
+on a new difference, and on a baseline entry whose scenario now matches: in
+that case remove the entry so the fix is locked in. Use `--show-known` to print
+the diff of an accepted scenario. When an accepted difference is one of
+ordering (the two messages can swap from run to run), write the entry as
+`{"reason": "...", "may_match": true}`: it then does not fail when the scenario
+happens to match.
+
 ## Scenario JSON
 
 A scenario has:

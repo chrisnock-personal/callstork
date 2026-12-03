@@ -476,9 +476,17 @@ func (p *Proxy) guards(req *sip.Request, tx sip.ServerTransaction) bool {
 }
 
 func decMaxForwards(req *sip.Request) {
-	if mf := req.MaxForwards(); mf != nil && mf.Val() > 0 {
-		mf.Dec()
+	mf := req.MaxForwards()
+	if mf == nil || mf.Val() == 0 {
+		return
 	}
+	// sipgo's MaxForwardsHeader clone returns the same pointer, so a cloned
+	// request shares this header with the original. Decrementing it in place
+	// would also lower the caller's Max-Forwards, and each further attempt
+	// would start one hop shorter (the second pool member saw 68). Replace the
+	// header instead, leaving the source request untouched.
+	v := sip.MaxForwardsHeader(mf.Val() - 1)
+	req.ReplaceHeader(&v)
 }
 
 func inDialog(req *sip.Request) bool {
@@ -683,16 +691,21 @@ func (p *Proxy) relay(req *sip.Request, tx sip.ServerTransaction) {
 // onUnhandledResponse relays a response no transaction matches, statelessly
 // along the Via: a 2xx retransmission after the client transaction ended
 // (RFC 6026 makes the proxy pass these on). An answer on an abandoned branch
-// is the exception: it is ACKed and BYEd, never sent to the caller.
+// is the exception: it is never sent to the caller. A 2xx is ACKed and BYEd
+// once; a non-2xx is only ACKed and leaves the claim for a later 2xx.
 func (p *Proxy) onUnhandledResponse(res *sip.Response) {
 	v := res.Via()
 	if v == nil {
 		return
 	}
-	if e, fresh := p.late.claim(viaBranch(v)); e != nil {
-		if fresh {
-			p.late2xx(e, res)
+	branch := viaBranch(v)
+	if e := p.late.get(branch); e != nil {
+		if res.IsSuccess() {
+			if _, fresh := p.late.claim(branch); !fresh {
+				return
+			}
 		}
+		p.closeAbandoned(e, res)
 		return
 	}
 	port := v.Port
@@ -1037,7 +1050,13 @@ func (p *Proxy) sendCancel(s side, inv *sip.Request) {
 			cancel.AppendHeader(sip.HeaderClone(h))
 		}
 	}
+	// RFC 3261 §9.1: the CANCEL is constructed like the request it cancels, so
+	// it carries that request's Max-Forwards (one less than the caller's), not
+	// a fresh 70.
 	mf := sip.MaxForwardsHeader(70)
+	if invMF := inv.MaxForwards(); invMF != nil {
+		mf = sip.MaxForwardsHeader(invMF.Val())
+	}
 	cancel.AppendHeader(&mf)
 	cancel.AppendHeader(&sip.CSeqHeader{SeqNo: inv.CSeq().SeqNo, MethodName: sip.CANCEL})
 	cancel.SetBody(nil)

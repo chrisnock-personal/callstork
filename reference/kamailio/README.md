@@ -206,3 +206,47 @@ that need them are marked `product_only` and `run_ref_suite.sh` skips them.
   probe. The product's `health.passive` does, for `cool_down`.
 - The reference rules do not use the optional `to_host` / `from_user` terms; the
   product matcher applies them whenever they are present.
+
+## Known differences from the product's traces
+
+`tests/tools/trace_diff.py` compares the leaf's traces with these reference
+traces (see `tests/README.md`). Every scenario the two suites share either
+matches or has its difference listed in `tests/trace_diff_single.json` /
+`tests/trace_diff_double.json`. Grouped by cause, the accepted differences are:
+
+- **Non-2xx ACK** (`all_members_fail_503`, `failover_5xx`,
+  `reply_486_no_failover`, `ring_then_5xx_no_failover`): the transaction ACK is
+  generated inside sipgo (`sip/request.go`, `newAckRequestNon2xx`), which copies
+  every Via header of the request instead of only the top one, adds the
+  caller's Contact, and uses a hardcoded `Max-Forwards: 70`. The reference ACKs
+  with one Via and the INVITE's 69. The branch is correct, so the PBX matches
+  the ACK; changing this means replacing sipgo's transaction ACK.
+- **Local 487** (`cancel_between_attempts`, `cancel_during_ringing`,
+  `late_2xx_abandoned_branch`, `late_2xx_while_ringing`, and the ordering in
+  `cancel_before_provisional`): sipgo's server transaction answers the caller's
+  CANCEL itself (200, then a local 487 and ACK) and the leaf forwards the CANCEL
+  to the PBX afterwards. Kamailio forwards the CANCEL first and relays the PBX's
+  487, which also echoes the Record-Route the local one has no reason to carry.
+  The CSeq, tags and status are right; the caller is simply told earlier.
+- **Teardown order** (`deadline_across_attempts`, `late_2xx_after_deadline_503`,
+  `trying_then_silent_deadline_503`): on the setup deadline the leaf CANCELs the
+  live attempt and then answers the caller with 503; Kamailio answers first.
+  The messages and their contents are the same.
+- **100 Trying** (`no_match`, `non_2xx_ack_absorbed`, `reinvite`): the leaf
+  sends 100 Trying for every out-of-dialog INVITE, including the ones it rejects
+  itself with 404, and does not send one on an in-dialog re-INVITE; Kamailio
+  does the opposite. 100 Trying is optional for a proxy, and the finals match.
+- **Retransmission order** (`invite_retransmission_failover`): the leaf forwards
+  a retransmitted INVITE after its own 100 Trying instead of before it. The same
+  messages are sent.
+- **Double Record-Route hops** (most scenarios in double mode): with two
+  Record-Route headers the leaf handles an in-dialog request in one pass, since
+  both addresses are its own sockets. The reference Kamailio sends the request
+  to its second listener (6060 -> 6061) and processes it again, so its
+  in-dialog request carries one more Via and a Max-Forwards one lower, and the
+  PBX's response echoes the extra Via. Both are valid for a single process that
+  is reachable at two addresses; the leaf avoids the extra hop.
+
+The ordering entries in `cancel_before_provisional` and
+`invite_retransmission_failover` are marked `may_match` in the baseline because
+the two events come from different goroutines and can swap on a given run.
