@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -77,13 +78,18 @@ func New(opts Options) (http.Handler, error) {
 			return nil, errors.New("webui: editor token without a reload function")
 		}
 	}
-	e := &editor{path: opts.Path, reload: opts.Reload}
+	// Replace the real file, not a symlink pointing at it.
+	path, err := filepath.EvalSymlinks(opts.Path)
+	if err != nil {
+		return nil, fmt.Errorf("webui: config path: %w", err)
+	}
+	e := &editor{path: path, reload: opts.Reload}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, opts.Snapshot())
 	})
 	api.HandleFunc("GET /api/v1/config/source", func(w http.ResponseWriter, r *http.Request) {
-		data, err := os.ReadFile(opts.Path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			http.Error(w, "read config: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -91,7 +97,7 @@ func New(opts Options) (http.Handler, error) {
 		writeJSON(w, http.StatusOK, struct {
 			Path string `json:"path"`
 			YAML string `json:"yaml"`
-		}{Path: opts.Path, YAML: string(data)})
+		}{Path: path, YAML: string(data)})
 	})
 	api.HandleFunc("POST /api/v1/config/validate", func(w http.ResponseWriter, r *http.Request) {
 		data, ok := readBody(w, r)

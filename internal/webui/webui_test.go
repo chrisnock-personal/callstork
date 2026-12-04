@@ -278,6 +278,30 @@ func TestApplyRollsBackWhenReloadRefuses(t *testing.T) {
 	}
 }
 
+func TestApplyFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.yaml")
+	link := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(target, []byte(validYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", link, func() error { return nil })
+	want := strings.Replace(validYAML, "port: 5060", "port: 5070", 1)
+	if rec := call(h, http.MethodPut, "/api/v1/config", "editor", want); rec.Code != http.StatusOK {
+		t.Fatalf("apply through symlink: %d %s", rec.Code, rec.Body.String())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != want {
+		t.Fatalf("target not updated: %q (%v)", data, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced: %v (%v)", info, err)
+	}
+}
+
 var errRefused = &refusedError{}
 
 type refusedError struct{}
