@@ -4,34 +4,84 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/chrisnock-personal/callstork/internal/proxy"
 )
 
-func TestRequiresToken(t *testing.T) {
-	snapshot := func() proxy.Snapshot { return proxy.Snapshot{} }
-	if _, err := New(snapshot, ""); err == nil {
-		t.Fatal("empty token was accepted")
+const validYAML = `version: 1
+listen:
+  peer: { address: 127.0.0.1, port: 5060 }
+  lan:  { address: 127.0.0.1, port: 5060 }
+peers:
+  - name: lab
+    allow: [127.0.0.0/8]
+    match_field: request_uri_user
+rules:
+  - name: local
+    match: { methods: [INVITE], number: '^4(\d{3})$' }
+    action: { pool: local }
+pools:
+  local:
+    strategy: first-available
+    members:
+      - uri: 'sip:127.0.0.1:5070'
+`
+
+func testFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := New(nil, "secret"); err == nil {
-		t.Fatal("nil snapshot was accepted")
-	}
-	h, err := New(snapshot, "secret")
+	return path
+}
+
+func testHandler(t *testing.T, snapshot func() proxy.Snapshot, token, editor, path string, reload func() error) http.Handler {
+	t.Helper()
+	h, err := New(Options{Snapshot: snapshot, Token: token, EditorToken: editor, Path: path, Reload: reload})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec0 := httptest.NewRecorder()
-	h.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
-	if rec0.Code != http.StatusUnauthorized {
-		t.Errorf("/api/v1/config without token: %d, want 401", rec0.Code)
+	return h
+}
+
+func call(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
-	req.Header.Set("Authorization", "Bearer wrong")
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
+	return rec
+}
+
+func TestRequiresToken(t *testing.T) {
+	snapshot := func() proxy.Snapshot { return proxy.Snapshot{} }
+	path := testFile(t, validYAML)
+	if _, err := New(Options{Snapshot: snapshot, Path: path}); err == nil {
+		t.Fatal("empty viewer token was accepted")
+	}
+	if _, err := New(Options{Token: "secret", Path: path}); err == nil {
+		t.Fatal("nil snapshot was accepted")
+	}
+	if _, err := New(Options{Snapshot: snapshot, Token: "secret"}); err == nil {
+		t.Fatal("empty config path was accepted")
+	}
+	if _, err := New(Options{Snapshot: snapshot, Token: "secret", Path: path, EditorToken: "secret", Reload: func() error { return nil }}); err == nil {
+		t.Fatal("the same token was accepted for viewer and editor")
+	}
+	if _, err := New(Options{Snapshot: snapshot, Token: "secret", Path: path, EditorToken: "editor"}); err == nil {
+		t.Fatal("editor token without a reload function was accepted")
+	}
+	h := testHandler(t, snapshot, "secret", "", path, nil)
+	if rec := call(h, http.MethodGet, "/api/v1/config", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("/api/v1/config without token: %d, want 401", rec.Code)
+	}
+	if rec := call(h, http.MethodGet, "/api/v1/config", "wrong", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("wrong token: %d, want 401", rec.Code)
 	}
 }
@@ -48,14 +98,8 @@ func TestConfigEndpoint(t *testing.T) {
 				Members: []proxy.MemberView{{URI: "sip:192.0.2.30", Up: true, Calls: 2}}}},
 		}
 	}
-	h, err := New(snapshot, "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h := testHandler(t, snapshot, "secret", "", testFile(t, validYAML), nil)
+	rec := call(h, http.MethodGet, "/api/v1/config", "secret", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -76,12 +120,8 @@ func TestConfigEndpoint(t *testing.T) {
 }
 
 func TestPageNeedsNoToken(t *testing.T) {
-	h, err := New(func() proxy.Snapshot { return proxy.Snapshot{} }, "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "", testFile(t, validYAML), nil)
+	rec := call(h, http.MethodGet, "/", "", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>CallStork") {
 		t.Fatalf("page without token: status %d, body %q", rec.Code, rec.Body.String())
 	}
@@ -94,12 +134,152 @@ func TestPageNeedsNoToken(t *testing.T) {
 	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
 		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
 	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
-	if rec.Code != http.StatusNotFound {
+	if rec := call(h, http.MethodGet, "/nope", "", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("/nope: %d, want 404", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), "secret") {
 		t.Fatal("the token appears in the page")
 	}
 }
+
+func TestValidateUsesCheckRules(t *testing.T) {
+	path := testFile(t, validYAML)
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error { return nil })
+	rec := call(h, http.MethodPost, "/api/v1/config/validate", "secret", validYAML)
+	var ok validation
+	if err := json.Unmarshal(rec.Body.Bytes(), &ok); err != nil || !ok.OK {
+		t.Fatalf("valid config refused: %d %s", rec.Code, rec.Body.String())
+	}
+	bad := strings.Replace(validYAML, "version: 1", "version: 2", 1)
+	rec = call(h, http.MethodPost, "/api/v1/config/validate", "secret", bad)
+	var got validation
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OK || len(got.Diagnostics) == 0 || got.Diagnostics[0].Path != "version" {
+		t.Fatalf("version 2 should be an error on version: %+v", got)
+	}
+	rec = call(h, http.MethodPost, "/api/v1/config/validate", "secret", "listen: [")
+	got = validation{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OK || len(got.Diagnostics) == 0 || !strings.Contains(got.Diagnostics[0].Msg, "valid YAML") {
+		t.Fatalf("broken YAML should be refused: %+v", got)
+	}
+}
+
+func TestSourceAndHistoryAreReadOnly(t *testing.T) {
+	path := testFile(t, validYAML)
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "", path, nil)
+	rec := call(h, http.MethodGet, "/api/v1/config/source", "secret", "")
+	var source struct {
+		Path string `json:"path"`
+		YAML string `json:"yaml"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &source); err != nil || source.YAML != validYAML || source.Path != path {
+		t.Fatalf("source: %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+	rec = call(h, http.MethodGet, "/api/v1/config/history", "secret", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "[]") {
+		t.Fatalf("history: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestApplyNeedsEditorToken(t *testing.T) {
+	path := testFile(t, validYAML)
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error { return nil })
+	rec := call(h, http.MethodPut, "/api/v1/config", "secret", validYAML)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer token applied config: %d %s", rec.Code, rec.Body.String())
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != validYAML {
+		t.Fatal("config changed without the editor token")
+	}
+	if rec := call(h, http.MethodPut, "/api/v1/config", "", validYAML); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d, want 401", rec.Code)
+	}
+}
+
+func TestApplyRejectsInvalidConfig(t *testing.T) {
+	path := testFile(t, validYAML)
+	reloads := 0
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error { reloads++; return nil })
+	bad := strings.Replace(validYAML, "version: 1", "version: 2", 1)
+	rec := call(h, http.MethodPut, "/api/v1/config", "editor", bad)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid config: %d %s", rec.Code, rec.Body.String())
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != validYAML || reloads != 0 {
+		t.Fatalf("invalid config changed the file or reloaded: reloads=%d", reloads)
+	}
+	rec = call(h, http.MethodPut, "/api/v1/config", "editor", strings.Repeat("x", maxConfigBytes+1))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized body: %d, want 413", rec.Code)
+	}
+}
+
+func TestApplyWritesReloadsAndRecords(t *testing.T) {
+	path := testFile(t, validYAML)
+	reloads := 0
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error { reloads++; return nil })
+	want := strings.Replace(validYAML, "port: 5060", "port: 5070", 1)
+	rec := call(h, http.MethodPut, "/api/v1/config", "editor", want)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reloaded": true`) {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body.String())
+	}
+	if reloads != 1 {
+		t.Errorf("reload called %d times, want 1", reloads)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != want {
+		t.Fatalf("file not replaced: %q (%v)", data, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("file mode = %v (%v), want 0600", info, err)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".callstork-") {
+			t.Errorf("temp file left behind: %s", entry.Name())
+		}
+	}
+	rec = call(h, http.MethodGet, "/api/v1/config/history", "secret", "")
+	if !strings.Contains(rec.Body.String(), `"result": "applied"`) {
+		t.Fatalf("history: %s", rec.Body.String())
+	}
+}
+
+func TestApplyRollsBackWhenReloadRefuses(t *testing.T) {
+	path := testFile(t, validYAML)
+	reloads := 0
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error {
+		reloads++
+		return errRefused
+	})
+	want := strings.Replace(validYAML, "port: 5060", "port: 5070", 1)
+	rec := call(h, http.MethodPut, "/api/v1/config", "editor", want)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("refused reload: %d %s", rec.Code, rec.Body.String())
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != validYAML {
+		t.Fatalf("old config not restored: %q", data)
+	}
+	if reloads != 2 {
+		t.Errorf("reload called %d times, want 2 (apply then restore)", reloads)
+	}
+	rec = call(h, http.MethodGet, "/api/v1/config/history", "secret", "")
+	if !strings.Contains(rec.Body.String(), `"result": "rolled back"`) {
+		t.Fatalf("history: %s", rec.Body.String())
+	}
+}
+
+var errRefused = &refusedError{}
+
+type refusedError struct{}
+
+func (*refusedError) Error() string { return "listen addresses changed: restart to apply them" }

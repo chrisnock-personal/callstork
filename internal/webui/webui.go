@@ -1,46 +1,262 @@
-// Package webui serves the first, read-only slice of the CallStork web UI:
-// one JSON endpoint for the running config and live state, plus a small page
-// that renders it. Editing, history and roles come in later slices.
+// Package webui serves the CallStork web UI: a JSON view of the running
+// config and live state, plus optional config editing. Reads need the viewer
+// token; writes need a separate editor token, so a token shared for looking
+// around can never change a running leaf.
 package webui
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
 
+	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
 )
 
-// New builds the web UI handler. A token is required: the UI shows config
-// details and must never be exposed without authentication.
-func New(snapshot func() proxy.Snapshot, token string) (http.Handler, error) {
-	if snapshot == nil {
+const (
+	maxConfigBytes = 1 << 20 // YAML bodies are small; refuse oversized uploads.
+	historyLimit   = 20
+)
+
+// Options configures the handler. EditorToken is optional: with it unset the
+// UI is read-only. Path is the config file shown and replaced by Apply; Reload
+// re-reads that file and swaps it into the running proxy.
+type Options struct {
+	Snapshot    func() proxy.Snapshot
+	Token       string
+	EditorToken string
+	Path        string
+	Reload      func() error
+}
+
+// HistoryEntry is one attempted Apply, kept in memory for this process only.
+type HistoryEntry struct {
+	At          string        `json:"at"`
+	Result      string        `json:"result"` // applied | refused | rolled back
+	Diagnostics []config.Diag `json:"diagnostics,omitempty"`
+	Detail      string        `json:"detail,omitempty"`
+}
+
+type validation struct {
+	OK          bool          `json:"ok"`
+	Diagnostics []config.Diag `json:"diagnostics"`
+}
+
+type editor struct {
+	path    string
+	reload  func() error
+	mu      sync.Mutex
+	history []HistoryEntry
+}
+
+// New builds the web UI handler. A viewer token is required: the UI shows
+// config details and must never be exposed without authentication. An editor
+// token, when set, must be different from the viewer token.
+func New(opts Options) (http.Handler, error) {
+	if opts.Snapshot == nil {
 		return nil, errors.New("webui: no snapshot function")
 	}
-	if token == "" {
+	if opts.Token == "" {
 		return nil, errors.New("webui: empty token")
 	}
+	if opts.Path == "" {
+		return nil, errors.New("webui: no config path")
+	}
+	if opts.EditorToken != "" {
+		if subtle.ConstantTimeCompare([]byte(opts.EditorToken), []byte(opts.Token)) == 1 {
+			return nil, errors.New("webui: editor token must differ from viewer token")
+		}
+		if opts.Reload == nil {
+			return nil, errors.New("webui: editor token without a reload function")
+		}
+	}
+	e := &editor{path: opts.Path, reload: opts.Reload}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(snapshot()); err != nil {
-			http.Error(w, "encoding snapshot", http.StatusInternalServerError)
+		writeJSON(w, http.StatusOK, opts.Snapshot())
+	})
+	api.HandleFunc("GET /api/v1/config/source", func(w http.ResponseWriter, r *http.Request) {
+		data, err := os.ReadFile(opts.Path)
+		if err != nil {
+			http.Error(w, "read config: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
+		writeJSON(w, http.StatusOK, struct {
+			Path string `json:"path"`
+			YAML string `json:"yaml"`
+		}{Path: opts.Path, YAML: string(data)})
+	})
+	api.HandleFunc("POST /api/v1/config/validate", func(w http.ResponseWriter, r *http.Request) {
+		data, ok := readBody(w, r)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, validateYAML(data))
+	})
+	api.HandleFunc("GET /api/v1/config/history", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, e.historySnapshot())
+	})
+	api.HandleFunc("PUT /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		if role(r) != "editor" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "editor token required", http.StatusForbidden)
+			return
+		}
+		data, ok := readBody(w, r)
+		if !ok {
+			return
+		}
+		v := validateYAML(data)
+		if !v.OK {
+			writeJSON(w, http.StatusBadRequest, v)
+			return
+		}
+		status, result := e.apply(data, v)
+		writeJSON(w, status, result)
 	})
 	mux := http.NewServeMux()
-	// Only the JSON API needs the token. The page is static and holds no
-	// secrets; it asks the user for the token and sends it to the API.
-	mux.Handle("/api/v1/", &auth{next: api, token: token})
+	// Only the JSON API needs a token. The page is static and holds no
+	// secrets; it asks the user for the tokens and sends them to the API.
+	mux.Handle("/api/v1/", &auth{next: api, viewer: opts.Token, editor: opts.EditorToken})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(page))
 	})
 	return securityHeaders(mux), nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(value)
+}
+
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	defer r.Body.Close()
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigBytes))
+	if err != nil {
+		http.Error(w, "config body too large or unreadable (max 1 MiB)", http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	return data, true
+}
+
+// validateYAML runs the same parser and checks as `callstork check`. Warnings
+// are returned with a successful result so the editor can see them.
+func validateYAML(data []byte) validation {
+	cfg, diags := config.Parse(data)
+	if cfg != nil {
+		diags = append(diags, config.Check(cfg)...)
+	}
+	v := validation{OK: cfg != nil, Diagnostics: make([]config.Diag, 0, len(diags))}
+	for _, d := range diags {
+		v.Diagnostics = append(v.Diagnostics, d)
+		if d.Severity == config.Error {
+			v.OK = false
+		}
+	}
+	return v
+}
+
+func (e *editor) apply(data []byte, v validation) (int, any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	old, err := os.ReadFile(e.path)
+	if err != nil {
+		return http.StatusInternalServerError, map[string]any{
+			"ok": false, "error": "read current config: " + err.Error(),
+		}
+	}
+	if err := writeAtomic(e.path, data); err != nil {
+		return http.StatusInternalServerError, map[string]any{
+			"ok": false, "error": "write config: " + err.Error(),
+		}
+	}
+	if err := e.reload(); err != nil {
+		detail := "reload refused: " + err.Error()
+		if restoreErr := writeAtomic(e.path, old); restoreErr != nil {
+			detail += "; restoring the file failed: " + restoreErr.Error()
+		} else {
+			_ = e.reload() // the running leaf kept the old config already
+			detail += "; previous config restored"
+		}
+		e.add(HistoryEntry{Result: "rolled back", Detail: detail, Diagnostics: v.Diagnostics})
+		return http.StatusInternalServerError, map[string]any{
+			"ok": false, "error": detail, "diagnostics": v.Diagnostics,
+		}
+	}
+	e.add(HistoryEntry{Result: "applied", Diagnostics: v.Diagnostics})
+	return http.StatusOK, map[string]any{
+		"ok": true, "reloaded": true, "diagnostics": v.Diagnostics,
+	}
+}
+
+// writeAtomic replaces path with data using a temp file in the same directory.
+// The mode of the existing file is preserved; a new file gets 0600.
+func writeAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".callstork-*.yaml")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	done := false
+	defer func() {
+		_ = tmp.Close()
+		if !done {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	done = true
+	return nil
+}
+
+// add records an entry; the caller must hold e.mu.
+func (e *editor) add(entry HistoryEntry) {
+	entry.At = time.Now().UTC().Format(time.RFC3339)
+	e.history = append(e.history, entry)
+	if len(e.history) > historyLimit {
+		e.history = e.history[len(e.history)-historyLimit:]
+	}
+}
+
+func (e *editor) historySnapshot() []HistoryEntry {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]HistoryEntry, len(e.history))
+	copy(out, e.history)
+	return out
 }
 
 // securityHeaders sets a restrictive policy on every response: the page may
@@ -57,40 +273,72 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+type roleKey struct{}
+
 type auth struct {
-	next  http.Handler
-	token string
+	next   http.Handler
+	viewer string
+	editor string
+}
+
+func role(r *http.Request) string {
+	value, _ := r.Context().Value(roleKey{}).(string)
+	return value
 }
 
 func (a *auth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	got := r.Header.Get("Authorization")
 	const prefix = "Bearer "
-	if len(got) <= len(prefix) || got[:len(prefix)] != prefix ||
-		subtle.ConstantTimeCompare([]byte(got[len(prefix):]), []byte(a.token)) != 1 {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if len(got) <= len(prefix) || got[:len(prefix)] != prefix {
+		unauthorized(w)
 		return
 	}
-	a.next.ServeHTTP(w, r)
+	supplied := []byte(got[len(prefix):])
+	isViewer := subtle.ConstantTimeCompare(supplied, []byte(a.viewer)) == 1
+	isEditor := a.editor != "" && subtle.ConstantTimeCompare(supplied, []byte(a.editor)) == 1
+	if !isViewer && !isEditor {
+		unauthorized(w)
+		return
+	}
+	who := "viewer"
+	if isEditor {
+		who = "editor"
+	}
+	a.next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), roleKey{}, who)))
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CallStork — running config</title>
+<title>CallStork — config</title>
 <style>
 body{font:15px/1.45 system-ui,sans-serif;margin:0;padding:16px;background:#f6f4ef;color:#1f2228}
 main{max-width:1100px;margin:auto}h1{font-size:24px}h2{font-size:18px;margin-top:28px}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #d6d0c4}
 code{font-family:ui-monospace,monospace}.up{color:#256b46}.down{color:#9d2f2f}.muted{color:#646a75}
-input{padding:7px;font:inherit;width:280px}button{padding:7px 12px;font:inherit}pre{overflow:auto}
+input{padding:7px;font:inherit;width:280px}textarea{width:100%;min-height:260px;font:12px/1.4 ui-monospace,monospace;padding:8px}
+button{padding:7px 12px;font:inherit}pre{overflow:auto;white-space:pre-wrap}
 </style></head><body><main>
-<h1>CallStork — running config</h1>
-<p class="muted">Read-only view. Set the bearer token from the server's token environment variable.</p>
-<p><label for="token">Token</label> <input id="token" type="password" autocomplete="off"> <button id="load">Load</button></p>
+<h1>CallStork — config</h1>
+<p class="muted">Read-only with the viewer token. Editing needs a separate editor token from the server.</p>
+<p><label for="token">Viewer token</label> <input id="token" type="password" autocomplete="off">
+<label for="editor-token">Editor token</label> <input id="editor-token" type="password" autocomplete="off">
+<button id="load">Load</button></p>
 <p id="error" class="down"></p>
 <div id="view"></div>
+<h2>Apply config</h2>
+<p class="muted">Check shows the same diagnostics as <code>callstork check</code>. Apply writes the file, reloads the leaf and records the result. Listen-address changes need a restart.</p>
+<textarea id="yaml" spellcheck="false"></textarea>
+<p><button id="check" disabled>Check draft</button> <button id="apply" disabled>Apply and reload</button></p>
+<pre id="diags"></pre>
+<h2>Recent applies</h2><div id="history"></div>
 </main><script>
 const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
+const $ = (id) => document.getElementById(id);
 function table(headers, rows) {
   const t = el('table'), head = el('thead'), hr = el('tr');
   headers.forEach(h => hr.appendChild(el('th', h))); head.appendChild(hr); t.appendChild(head);
@@ -99,7 +347,7 @@ function table(headers, rows) {
   t.appendChild(body); return t;
 }
 function show(s) {
-  const v = document.getElementById('view'); v.replaceChildren();
+  const v = $('view'); v.replaceChildren();
   const sockets = [['peer', s.peer_socket.listen, s.peer_socket.advertise, s.peer_socket.transport],
                    ['lan', s.lan_socket.listen, s.lan_socket.advertise, s.lan_socket.transport]];
   v.appendChild(el('h2', 'Listeners')); v.appendChild(table(['side','listen','advertise','transport'], sockets));
@@ -120,17 +368,51 @@ function show(s) {
   v.appendChild(table(['peer','registrar','state','expires','last error'], s.registrations.map(r =>
     [r.peer, r.registrar, r.state, r.expires || '—', r.last_error || '—'])));
 }
-document.getElementById('load').addEventListener('click', async () => {
-  const err = document.getElementById('error'); err.textContent = '';
-  const token = document.getElementById('token').value;
+function showDiags(result) {
+  const out = $('diags'); out.replaceChildren();
+  (result.diagnostics || []).forEach(d => {
+    out.appendChild(el('div', d.severity + ' ' + d.line + ':' + d.column + ' ' + d.path + ': ' + d.message));
+  });
+  if (result.error) out.appendChild(el('div', result.error));
+  if (!out.childNodes.length && result.ok) out.appendChild(el('div', 'No problems found.'));
+}
+async function request(url, token, method, body) {
+  const opts = {method: method || 'GET', headers: {Authorization: 'Bearer ' + token}};
+  if (body !== undefined) { opts.headers['Content-Type'] = 'text/plain'; opts.body = body; }
+  const res = await fetch(url, opts);
+  let data; try { data = await res.json(); } catch (e) { data = {error: 'HTTP ' + res.status}; }
+  if (!res.ok && !data.error) data.error = 'HTTP ' + res.status;
+  return data;
+}
+async function refresh() {
+  $('error').textContent = '';
+  const token = $('token').value;
   sessionStorage.setItem('callstork-token', token);
+  sessionStorage.setItem('callstork-editor-token', $('editor-token').value);
   try {
-    const res = await fetch('/api/v1/config', {headers: {Authorization: 'Bearer ' + token}});
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    show(await res.json());
-  } catch (e) { err.textContent = String(e); }
+    show(await request('/api/v1/config', token));
+    const source = await request('/api/v1/config/source', token);
+    $('yaml').value = source.yaml || '';
+    const history = await request('/api/v1/config/history', token);
+    $('history').replaceChildren(table(['at','result','detail'], (history || []).map(h =>
+      [h.at, h.result, h.detail || (h.diagnostics || []).map(d => d.message).join('; ')])));
+  } catch (e) { $('error').textContent = String(e); }
+}
+$('load').addEventListener('click', refresh);
+$('check').addEventListener('click', async () => {
+  const token = $('editor-token').value || $('token').value;
+  showDiags(await request('/api/v1/config/validate', token, 'POST', $('yaml').value));
+});
+$('apply').addEventListener('click', async () => {
+  const result = await request('/api/v1/config', $('editor-token').value, 'PUT', $('yaml').value);
+  showDiags(result);
+  if (result.ok) await refresh();
+});
+$('editor-token').addEventListener('input', () => {
+  const on = $('editor-token').value.length > 0;
+  $('check').disabled = !on; $('apply').disabled = !on;
 });
 const saved = sessionStorage.getItem('callstork-token');
-if (saved) { document.getElementById('token').value = saved; document.getElementById('load').click(); }
+if (saved) { $('token').value = saved; $('editor-token').value = sessionStorage.getItem('callstork-editor-token') || ''; refresh(); }
 </script></body></html>
 `
