@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,7 +36,8 @@ const usage = `Usage:
   callstork test [--numbers file.yaml] <config.yaml>
   callstork test [--scenarios dir] [--harness path] [--out dir]
                  [--lan-port port] [--binary path] <config.yaml>
-  callstork run [--trace] [--web-listen addr] [--web-token-env NAME] <config.yaml>
+  callstork run [--trace] [--web-listen addr] [--web-token-env NAME]
+                [--web-editor-token-env NAME] <config.yaml>
   callstork version
 
 check validates a config file and reports every problem as
@@ -271,8 +273,9 @@ func serve(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	trace := fs.Bool("trace", false, "log every SIP message (includes Digest credentials; local debugging only)")
-	webListen := fs.String("web-listen", "", "listen address for the read-only web UI (empty disables it)")
-	webTokenEnv := fs.String("web-token-env", "CALLSTORK_UI_TOKEN", "environment variable holding the web UI bearer token")
+	webListen := fs.String("web-listen", "", "listen address for the web UI (empty disables it)")
+	webTokenEnv := fs.String("web-token-env", "CALLSTORK_UI_TOKEN", "environment variable holding the web UI view bearer token")
+	webEditorEnv := fs.String("web-editor-token-env", "CALLSTORK_UI_EDITOR_TOKEN", "environment variable holding the web UI edit bearer token (empty disables editing)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -305,29 +308,45 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// SIGHUP and an Apply from the web UI share one lock: a reload must never
+	// read a file halfway through an atomic replace.
+	var reloadMu sync.Mutex
+	reloadFromFile := func(source string) error {
+		reloadMu.Lock()
+		defer reloadMu.Unlock()
+		rt, err := load(path, stderr)
+		if err == nil {
+			err = p.Reload(rt)
+		}
+		if err != nil {
+			log.Error("reload refused; still running the previous config", "error", err, "source", source)
+			return err
+		}
+		log.Info("config reloaded", "file", path, "source", source)
+		return nil
+	}
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	go func() {
 		for range hup {
-			rt, err := load(path, stderr)
-			if err == nil {
-				err = p.Reload(rt)
-			}
-			if err != nil {
-				log.Error("reload refused; still running the previous config", "error", err)
-				continue
-			}
-			log.Info("config reloaded", "file", path)
+			_ = reloadFromFile("SIGHUP")
 		}
 	}()
 	var web *http.Server
 	if *webListen != "" {
 		token := os.Getenv(*webTokenEnv)
 		if token == "" {
-			fmt.Fprintf(stderr, "callstork: %s is empty; set a web UI token\n", *webTokenEnv)
+			fmt.Fprintf(stderr, "callstork: %s is empty; set a web UI view token\n", *webTokenEnv)
 			return 1
 		}
-		handler, err := webui.New(p.Snapshot, token)
+		editorToken := os.Getenv(*webEditorEnv)
+		if editorToken == "" {
+			log.Info("web UI config editing disabled", "env", *webEditorEnv)
+		}
+		handler, err := webui.New(webui.Options{
+			Snapshot: p.Snapshot, Token: token, EditorToken: editorToken,
+			Path: path, Reload: func() error { return reloadFromFile("web UI") },
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "callstork: %v\n", err)
 			return 1
