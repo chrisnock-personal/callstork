@@ -43,6 +43,14 @@ jobs:
           go-version-file: go.mod
       - name: Wire scenarios against the binary (${{ matrix.mode }} Record-Route)
         run: LEAF_NET=host LEAF_MODE=${{ matrix.mode }} tests/run_leaf_suite.sh out/leaf-${{ matrix.mode }}
+      - name: Compare traces with the Kamailio reference
+        run: |
+          ref=traces/kamailio
+          if [ "${{ matrix.mode }}" = double ]; then ref=traces/kamailio-double; fi
+          python3 tests/tools/trace_diff.py \
+            --reference "$ref" \
+            --leaf "out/leaf-${{ matrix.mode }}" \
+            --baseline "tests/trace_diff_${{ matrix.mode }}.json"
       - name: Build for callstork test
         run: CGO_ENABLED=0 go build -o callstork ./cmd/callstork
       - name: callstork test --scenarios (${{ matrix.mode }} Record-Route)

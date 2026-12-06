@@ -1,0 +1,24 @@
+{
+  "all_members_fail_503": "the ACK for a non-2xx is built by sipgo's client transaction, which copies every Via header, the caller's Contact and a hardcoded Max-Forwards 70; the branch is right, so the PBX matches it",
+  "cancel_before_provisional": {
+    "reason": "sipgo's server transaction answers the CANCEL (200 and a local 487) while the leaf's pending INVITEs are still being sent, so the caller sees the 487 before the PBX sees the INVITE; the reference sends both INVITEs first",
+    "may_match": true
+  },
+  "cancel_between_attempts": "the caller's CANCEL is answered by sipgo's server transaction (200, then a local 487 and ACK) before the leaf forwards the CANCEL downstream, and the local 487 carries no Record-Route; Kamailio forwards the CANCEL and relays the PBX's 487",
+  "cancel_during_ringing": "the caller's CANCEL is answered by sipgo's server transaction (200, then a local 487 and ACK) before the leaf forwards the CANCEL downstream, and the local 487 carries no Record-Route; Kamailio forwards the CANCEL and relays the PBX's 487",
+  "deadline_across_attempts": "the leaf CANCELs the live attempt before it answers the caller with 503; Kamailio answers first. The messages are otherwise the same",
+  "failover_5xx": "the ACK for a non-2xx is built by sipgo's client transaction, which copies every Via header, the caller's Contact and a hardcoded Max-Forwards 70; the branch is right, so the PBX matches it",
+  "invite_retransmission_failover": {
+    "reason": "the retransmitted INVITE is forwarded after the leaf's own 100 Trying instead of before it; the same messages are sent",
+    "may_match": true
+  },
+  "late_2xx_abandoned_branch": "the caller's CANCEL is answered by sipgo's server transaction (200, then a local 487 and ACK) before the leaf forwards the CANCEL downstream, and the local 487 carries no Record-Route; Kamailio forwards the CANCEL and relays the PBX's 487",
+  "late_2xx_after_deadline_503": "the leaf CANCELs the live attempt before it answers the caller with 503; Kamailio answers first. The messages are otherwise the same",
+  "late_2xx_while_ringing": "the caller's CANCEL is answered by sipgo's server transaction (200, then a local 487 and ACK) before the leaf forwards the CANCEL downstream, and the local 487 carries no Record-Route; Kamailio forwards the CANCEL and relays the PBX's 487",
+  "no_match": "the leaf sends 100 Trying for every out-of-dialog INVITE, including the ones it rejects itself, and none for an in-dialog re-INVITE; Kamailio does the opposite. 100 Trying is optional for a proxy",
+  "non_2xx_ack_absorbed": "the leaf sends 100 Trying for every out-of-dialog INVITE, including the ones it rejects itself, and none for an in-dialog re-INVITE; Kamailio does the opposite. 100 Trying is optional for a proxy",
+  "reinvite": "the leaf sends 100 Trying for every out-of-dialog INVITE, including the ones it rejects itself, and none for an in-dialog re-INVITE; Kamailio does the opposite. 100 Trying is optional for a proxy",
+  "reply_486_no_failover": "the ACK for a non-2xx is built by sipgo's client transaction, which copies every Via header, the caller's Contact and a hardcoded Max-Forwards 70; the branch is right, so the PBX matches it",
+  "ring_then_5xx_no_failover": "the ACK for a non-2xx is built by sipgo's client transaction, which copies every Via header, the caller's Contact and a hardcoded Max-Forwards 70; the branch is right, so the PBX matches it",
+  "trying_then_silent_deadline_503": "the leaf CANCELs the live attempt before it answers the caller with 503; Kamailio answers first. The messages are otherwise the same"
+}

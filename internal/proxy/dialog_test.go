@@ -115,3 +115,18 @@ func TestLANForOnlyKnowsConfiguredAddresses(t *testing.T) {
 		}
 	}
 }
+
+// A cloned request shares sipgo's Max-Forwards header pointer: headerClone
+// returns the same header. Decrementing it in place lowered the caller's own
+// request, so each failover attempt started one hop shorter (69, then 68).
+func TestDecMaxForwardsLeavesTheClonedSourceAlone(t *testing.T) {
+	req := dialogTestRequest(t, sip.INVITE, false, "", "198.51.100.7:5060")
+	out := req.Clone()
+	decMaxForwards(out)
+	if got := out.MaxForwards().Val(); got != 68 {
+		t.Errorf("forwarded Max-Forwards = %d, want 68", got)
+	}
+	if got := req.MaxForwards().Val(); got != 69 {
+		t.Errorf("source Max-Forwards = %d, want 69 (it was changed in place)", got)
+	}
+}

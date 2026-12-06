@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,31 @@ func TestDialogRequestWithoutContact(t *testing.T) {
 	}
 }
 
+// A late 2xx created a dialog: ACK it and BYE it. A non-2xx (for example the
+// 487 after a CANCEL on an abandoned branch) leaves no dialog, so it must only
+// be ACKed; BYEing it created a request for a call that never existed.
+func TestCloseRequests(t *testing.T) {
+	inv, res := parseLateMessages(t)
+	if got := closeRequests(res, inv); len(got) != 2 ||
+		got[0].Method != sip.ACK || got[1].Method != sip.BYE {
+		t.Fatalf("a 2xx should get ACK and BYE, got %v", got)
+	}
+
+	msg, err := sip.ParseMessage([]byte(strings.Replace(
+		late200, "SIP/2.0 200 OK", "SIP/2.0 487 Request Terminated", 1)))
+	if err != nil {
+		t.Fatalf("parse 487: %v", err)
+	}
+	non2xx := msg.(*sip.Response)
+	got := closeRequests(non2xx, inv)
+	if len(got) != 1 || got[0].Method != sip.ACK {
+		t.Fatalf("a non-2xx should get ACK only, got %v", got)
+	}
+	if mf := got[0].MaxForwards(); mf == nil || mf.Val() != 69 {
+		t.Errorf("non-2xx ACK Max-Forwards = %v, want the INVITE's 69", mf)
+	}
+}
+
 func TestAbandonedBranchIsClaimedOnce(t *testing.T) {
 	a := newAbandoned()
 	inv, _ := parseLateMessages(t)
@@ -140,5 +166,19 @@ func TestViaBranch(t *testing.T) {
 	}
 	if got := viaBranch(nil); got != "" {
 		t.Errorf("nil Via branch = %q", got)
+	}
+}
+
+// A 487 on an abandoned branch must not consume the one-time close: a genuine
+// late 2xx on the same branch still needs its BYE.
+func TestNon2xxDoesNotConsumeTheLateClose(t *testing.T) {
+	a := newAbandoned()
+	inv, _ := parseLateMessages(t)
+	a.mark("z9hG4bK-late", inv, side{})
+	if e := a.get("z9hG4bK-late"); e == nil {
+		t.Fatal("a non-2xx must be able to find the attempt without claiming it")
+	}
+	if e, fresh := a.claim("z9hG4bK-late"); e == nil || !fresh {
+		t.Fatalf("late 2xx claim = %v, %v; want a fresh close", e, fresh)
 	}
 }
