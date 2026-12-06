@@ -114,3 +114,29 @@ func TestRecentCallResultFollowsLastLeg(t *testing.T) {
 		}
 	}
 }
+
+func TestLateAnswerOutcome(t *testing.T) {
+	if got := lateAnswerOutcome(true); got != "cancelled" {
+		t.Errorf("after CANCEL: %q, want cancelled", got)
+	}
+	if got := lateAnswerOutcome(false); got != "late_answer" {
+		t.Errorf("abandoned without CANCEL: %q, want late_answer", got)
+	}
+}
+
+// A member that answers after the caller cancelled: attempt() records the
+// leg with the 2xx status and lateAnswerOutcome(true), returns done, and the
+// call finishes as "relayed". The call must show cancelled, not failed.
+func TestLate2xxAfterCancelShowsCancelled(t *testing.T) {
+	p := &Proxy{}
+	p.startCall(&CallRecord{ID: "late", Number: "1000", Rule: "one"})
+	p.addCallLeg("late", CallLeg{Member: "192.0.2.10:5060", Status: 200, Outcome: lateAnswerOutcome(true)})
+	p.finishCall("late", "relayed")
+	recs := p.RecentCalls()
+	if len(recs) != 1 || recs[0].Result != "cancelled" {
+		t.Fatalf("result = %+v, want one call with result cancelled", recs)
+	}
+	if leg := recs[0].Legs[0]; leg.Status != 200 || leg.Outcome != "cancelled" {
+		t.Errorf("leg = %+v, want status 200 and outcome cancelled", leg)
+	}
+}

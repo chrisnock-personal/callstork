@@ -947,6 +947,8 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		select {
 		case res, ok := <-ctx.Responses():
 			if !ok || res == nil {
+				// The transaction ended without a final response reaching
+				// us; the leg keeps its default outcome, "failed".
 				return done
 			}
 			attemptT.Stop()
@@ -973,6 +975,8 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 				if abandoned || c.canceled {
 					// The caller already has a final response (487, 503, or
 					// another member's answer): this is a late answer.
+					leg.Status = code
+					leg.Outcome = lateAnswerOutcome(c.canceled)
 					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "late answer, not relayed")
 					c.p.handleLate2xx(s, res, out)
 					return done
@@ -1090,6 +1094,17 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			}
 		}
 	}
+}
+
+// lateAnswerOutcome labels a leg whose member answered after the caller had
+// already been given a final response. The 2xx is ACKed and BYEd by the leaf,
+// never relayed. After the caller's CANCEL the call ended as cancelled; any
+// other abandoned branch is reported as a late answer.
+func lateAnswerOutcome(canceled bool) string {
+	if canceled {
+		return "cancelled"
+	}
+	return "late_answer"
 }
 
 func (c *call) retryAfter() time.Duration {
