@@ -344,7 +344,8 @@ func serve(args []string, stderr io.Writer) int {
 			log.Info("web UI config editing disabled", "env", *webEditorEnv)
 		}
 		handler, err := webui.New(webui.Options{
-			Snapshot: p.Snapshot, Token: token, EditorToken: editorToken,
+			Snapshot: p.Snapshot, Calls: p.RecentCalls, Ladder: p.CallLadder,
+			Token: token, EditorToken: editorToken,
 			Path: path, Reload: func() error { return reloadFromFile("web UI") },
 		})
 		if err != nil {
