@@ -70,6 +70,15 @@ func (a *abandoned) claim(branch string) (*abandonedAttempt, bool) {
 	return e, true
 }
 
+// get returns an abandoned attempt without claiming it. A non-2xx final is
+// ACKed but does not consume the claim: a genuine late 2xx on the same branch
+// still needs its ACK and BYE.
+func (a *abandoned) get(branch string) *abandonedAttempt {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.entries[branch]
+}
+
 // has suppresses retransmissions of a late 2xx once we have handled it.
 func (a *abandoned) has(branch string) bool {
 	a.mu.Lock()
@@ -105,36 +114,71 @@ func dialogRequest(method sip.RequestMethod, res *sip.Response, inv *sip.Request
 		}
 	}
 	req.AppendHeader(&sip.CSeqHeader{SeqNo: seq, MethodName: method})
+	// RFC 3261 §17.1.1.3: an ACK for a non-2xx is built like the INVITE it
+	// acknowledges, so it keeps that request's Max-Forwards (one less than the
+	// caller's). The ACK for a 2xx is a request in the new dialog and starts
+	// afresh, as Kamailio's does.
 	mf := sip.MaxForwardsHeader(70)
+	if method == sip.ACK && !res.IsSuccess() {
+		if invMF := inv.MaxForwards(); invMF != nil {
+			mf = sip.MaxForwardsHeader(invMF.Val())
+		}
+	}
 	req.AppendHeader(&mf)
 	req.SetBody(nil)
 	return req
 }
 
-// handleLate2xx ACKs the answer and BYEs the leg, in that order. It returns
-// false when another response has already done so.
+// handleLate2xx closes the leg of any final response that arrives on an
+// abandoned branch. A non-2xx is ACKed without claiming the attempt, so a
+// later 2xx on the same branch can still be closed. It returns false when a
+// 2xx has already been claimed by another response.
 func (p *Proxy) handleLate2xx(s side, res *sip.Response, inv *sip.Request) bool {
-	e, fresh := p.late.claim(viaBranch(res.Via()))
-	if e != nil && !fresh {
-		return false
+	branch := viaBranch(res.Via())
+	if res.IsSuccess() {
+		e, fresh := p.late.claim(branch)
+		if e != nil && !fresh {
+			return false
+		}
+		if e == nil {
+			e = &abandonedAttempt{side: s, inv: inv}
+		}
+		return p.closeAbandoned(e, res)
 	}
+	e := p.late.get(branch)
 	if e == nil {
 		e = &abandonedAttempt{side: s, inv: inv}
 	}
-	return p.late2xx(e, res)
+	return p.closeAbandoned(e, res)
 }
 
-func (p *Proxy) late2xx(e *abandonedAttempt, res *sip.Response) bool {
-	ack := dialogRequest(sip.ACK, res, e.inv)
-	if err := e.side.client.WriteRequest(ack, sipgo.ClientRequestAddVia, e.side.laddrOpt()); err != nil {
-		p.log.Warn("late 2xx not ACKed", "error", err)
-		return false
+// closeRequests builds the requests that close a leg the leaf has given up on:
+// the ACK always, and the BYE only for a 2xx, because only a 2xx created a
+// dialog. The ACK is still required for a non-2xx final (RFC 3261 §17.1.1.3);
+// without this the 487 that follows a CANCEL on an abandoned branch was BYEd,
+// a request for a dialog that never existed.
+func closeRequests(res *sip.Response, inv *sip.Request) []*sip.Request {
+	requests := []*sip.Request{dialogRequest(sip.ACK, res, inv)}
+	if res.IsSuccess() {
+		requests = append(requests, dialogRequest(sip.BYE, res, inv))
 	}
-	bye := dialogRequest(sip.BYE, res, e.inv)
-	if err := e.side.client.WriteRequest(bye, sipgo.ClientRequestAddVia, e.side.laddrOpt()); err != nil {
-		p.log.Warn("late 2xx leg not BYEd", "error", err)
-		return false
+	return requests
+}
+
+// closeAbandoned ACKs the answer and, for a 2xx, BYEs the leg, in that order.
+// It returns false when another response has already done so.
+func (p *Proxy) closeAbandoned(e *abandonedAttempt, res *sip.Response) bool {
+	for _, req := range closeRequests(res, e.inv) {
+		if err := e.side.client.WriteRequest(req, sipgo.ClientRequestAddVia, e.side.laddrOpt()); err != nil {
+			p.log.Warn("abandoned leg not closed", "method", req.Method, "error", err)
+			return false
+		}
 	}
-	p.log.Info("late 2xx on abandoned attempt: ACK and BYE sent", "call_id", callID(res))
+	if res.IsSuccess() {
+		p.log.Info("late 2xx on abandoned attempt: ACK and BYE sent", "call_id", callID(res))
+	} else {
+		p.log.Info("final response on abandoned attempt: ACK sent",
+			"code", res.StatusCode, "call_id", callID(res))
+	}
 	return true
 }
