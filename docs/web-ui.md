@@ -1,8 +1,9 @@
-# Web UI (issue #14, second slice)
+# Web UI (issue #14, third slice)
 
 The web UI is disabled by default: no HTTP port is opened unless `run` is given
-`--web-listen`. The first slice views the running config; this one adds draft
-validation and config editing with a separate editor token.
+`--web-listen`. The first slice views the running config; the second adds draft
+validation and config editing with a separate editor token; this one adds the
+recent-calls table and a ladder view.
 
 ## Start it
 
@@ -35,6 +36,20 @@ Read routes accept either token:
   "diagnostics": [...] }` using the same parser and checks as `callstork check`.
   Nothing is written. Warnings are reported with `ok: true`.
 - `GET /api/v1/config/history` — the last 20 Apply attempts in this process.
+- `GET /api/v1/calls` — the last 50 calls that matched a rule, newest first:
+  caller, number, rule, peer, result, setup time, and the members tried with
+  each attempt's outcome and timing. Ladders are left out of this list.
+- `GET /api/v1/calls/{id}/ladder` — one stored call including its ladder. Each
+  row is a SIP request or response between the caller, the leaf and a member,
+  with the offset in milliseconds from the INVITE. Message bodies and headers
+  are not stored, so no credentials or tags appear. An unknown or evicted
+  Call-ID is 404.
+
+The call store is in memory only and holds 50 calls; a restart clears it. A
+call is recorded once its INVITE matches a rule, so refused and unroutable
+INVITEs do not appear. The ladder is filled from the messages the proxy
+handles: INVITE, provisional and final responses, ACK and in-dialog requests.
+It is a structured summary, not a byte-for-byte wire trace.
 
 Write route (editor token only; a view token gets 403):
 
@@ -69,6 +84,7 @@ long-term record of who changed what.
 
 ## Not in this slice
 
-Recent calls and ladders, real sign-in and per-user roles, a file-based audit
-log, and the remaining routes in `docs/mockups/callstork-web-ui.html` are still
-to do. Bearer tokens identify the capability (view or edit), not a person.
+A byte-for-byte SIP trace store (the ladder is built from what the proxy
+handles), real sign-in and per-user roles, a file-based audit log, and the
+remaining routes in `docs/mockups/callstork-web-ui.html` are still to do.
+Bearer tokens identify the capability (view or edit), not a person.
