@@ -51,6 +51,28 @@ INVITEs do not appear. The ladder is filled from the messages the proxy
 handles: INVITE, provisional and final responses, ACK and in-dialog requests.
 It is a structured summary, not a byte-for-byte wire trace.
 
+A call's `result` is what its caller got. When a member's final response was
+relayed (or the call ended inside an attempt), it is the last attempt's
+`outcome`:
+
+| Result | Meaning |
+|---|---|
+| `answered` | A member answered and its 2xx was relayed. |
+| `rejected` | A member's 3xx-6xx (busy, declined, not found) was relayed. |
+| `cancelled` | The caller cancelled. This includes a member that answered just after the CANCEL; the leaf ACKs and BYEs that late 2xx. |
+| `no_answer` | The member rang past the ringing timeout; the caller got 408. |
+| `setup_timeout` | No ringing within the setup deadline; the caller got 503. |
+| `timeout` | No response at all within the attempt timeout, and no failover; 408. |
+| `transport_error` | The INVITE could not be sent, or got no final response; 503 or 408. |
+| `late_answer` | A member answered after the caller already had another final response. Not relayed. |
+| `failed` | The member's transaction ended without a final response reaching the leaf. |
+
+Otherwise the call ended before or between attempts: `cancelled` (the caller
+cancelled between attempts), `503` (every member failed over, or the setup
+deadline passed), or a config problem (`bad target`, `bad target transport`,
+`bad request_uri`, answered with 500). Each attempt's own `outcome` uses the
+same words, plus `failover` for an attempt that moved on to the next member.
+
 Write route (editor token only; a view token gets 403):
 
 - `PUT /api/v1/config` — raw YAML body. The config is validated first; errors
