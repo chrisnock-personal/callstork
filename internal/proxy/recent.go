@@ -127,7 +127,12 @@ func (p *Proxy) finishCall(id, result string) {
 		return
 	}
 	if result == "relayed" {
+		// A relayed final is not always a 2xx: a busy or cancelled member's
+		// 486/487 is relayed too. Report what the last attempt did.
 		result = "answered"
+		if n := len(rec.Legs); n > 0 && rec.Legs[n-1].Outcome != "" {
+			result = rec.Legs[n-1].Outcome
+		}
 	}
 	rec.Result = result
 	rec.Ms = time.Since(rec.start).Milliseconds()

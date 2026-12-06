@@ -412,12 +412,12 @@ function show(s) {
 function showCalls(calls) {
   const out = $('calls'); out.replaceChildren();
   if (!calls || !calls.length) { out.appendChild(el('p', 'No calls yet.')); return; }
-  out.appendChild(table(['started','caller','number','rule','members tried','result','ms'],
+  out.appendChild(table(['call','started','caller','number','rule','members tried','result','ms'],
     calls.map(c => {
       const id = el('button', c.id);
       id.title = 'Show ladder';
       id.addEventListener('click', () => showLadder(c.id));
-      return [c.started, c.caller || '—', c.number, c.rule,
+      return [id, c.started, c.caller || '—', c.number, c.rule,
               (c.legs || []).map(l => l.member + ' ' + l.outcome).join(', ') || '—',
               c.result, c.ms];
     })));
