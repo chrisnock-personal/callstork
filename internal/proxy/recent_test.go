@@ -94,3 +94,23 @@ func TestStartCallWithoutID(t *testing.T) {
 		t.Fatalf("RecentCalls() = %d, want no record for an empty Call-ID", len(got))
 	}
 }
+
+func TestRecentCallResultFollowsLastLeg(t *testing.T) {
+	p := &Proxy{}
+	for _, tc := range []struct {
+		id, outcome string
+		status      int
+	}{
+		{"busy", "rejected", 486}, {"cancel", "cancelled", 487}, {"ok", "answered", 200},
+	} {
+		p.startCall(&CallRecord{ID: tc.id, Number: "1000", Rule: "one"})
+		p.addCallLeg(tc.id, CallLeg{Member: "192.0.2.10:5060", Outcome: tc.outcome, Status: tc.status})
+		p.finishCall(tc.id, "relayed")
+	}
+	want := map[string]string{"busy": "rejected", "cancel": "cancelled", "ok": "answered"}
+	for _, rec := range p.RecentCalls() {
+		if rec.Result != want[rec.ID] {
+			t.Errorf("%s: result = %q, want %q", rec.ID, rec.Result, want[rec.ID])
+		}
+	}
+}
