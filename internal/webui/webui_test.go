@@ -307,3 +307,62 @@ var errRefused = &refusedError{}
 type refusedError struct{}
 
 func (*refusedError) Error() string { return "listen addresses changed: restart to apply them" }
+
+func TestCallsAndLadder(t *testing.T) {
+	rec := proxy.CallRecord{
+		ID: "abc@example", Number: "447700900123", Caller: "1000", Rule: "dids",
+		Result: "answered", Ms: 4302,
+		Legs: []proxy.CallLeg{{Member: "192.0.2.30:5060", Outcome: "answered", Status: 200}},
+		Ladder: []proxy.CallEvent{
+			{AtMs: 0, From: "caller", To: "leaf", Method: "INVITE"},
+			{AtMs: 4302, From: "leaf", To: "caller", Status: 200},
+		},
+	}
+	h, err := New(Options{
+		Snapshot: func() proxy.Snapshot { return proxy.Snapshot{} },
+		Calls:    func() []proxy.CallRecord { return []proxy.CallRecord{rec} },
+		Ladder: func(id string) (proxy.CallRecord, bool) {
+			if id != rec.ID {
+				return proxy.CallRecord{}, false
+			}
+			return rec, true
+		},
+		Token: "secret", Path: testFile(t, validYAML),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := call(h, http.MethodGet, "/api/v1/calls", "secret", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("/api/v1/calls: %d %s", res.Code, res.Body.String())
+	}
+	var list struct {
+		Calls []proxy.CallRecord `json:"calls"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Calls) != 1 || list.Calls[0].ID != rec.ID {
+		t.Fatalf("calls = %+v, want one record %q", list.Calls, rec.ID)
+	}
+
+	res = call(h, http.MethodGet, "/api/v1/calls/"+rec.ID+"/ladder", "secret", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("ladder: %d %s", res.Code, res.Body.String())
+	}
+	var got proxy.CallRecord
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Ladder) != 2 || got.Ladder[1].Status != 200 {
+		t.Fatalf("ladder = %+v, want two rows ending in 200", got.Ladder)
+	}
+
+	if res := call(h, http.MethodGet, "/api/v1/calls/missing/ladder", "secret", ""); res.Code != http.StatusNotFound {
+		t.Errorf("missing ladder: %d, want 404", res.Code)
+	}
+	if res := call(h, http.MethodGet, "/api/v1/calls", "", ""); res.Code != http.StatusUnauthorized {
+		t.Errorf("calls without token: %d, want 401", res.Code)
+	}
+}

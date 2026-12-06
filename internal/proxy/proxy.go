@@ -48,6 +48,11 @@ type Proxy struct {
 	regMu         sync.Mutex
 	regCancel     context.CancelFunc
 	registrations map[string]register.Status
+
+	// recent is the in-memory call store behind the web UI's calls table. A
+	// record stays after its setup outcome so a later BYE can extend it.
+	recentMu sync.Mutex
+	recent   []*CallRecord
 }
 
 // side is one of the leaf's two faces: a client bound to its socket.
@@ -588,6 +593,18 @@ func (p *Proxy) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	p.popRoutes(req) // a preloaded Route to the leaf itself
 	c := &call{p: p, rt: rt, req: req, tx: tx, rule: rule, caps: caps, start: time.Now(),
 		cancelled: make(chan struct{})}
+	c.recordID = callID(req)
+	caller := req.Source()
+	if from := req.From(); from != nil && from.Address.User != "" {
+		caller = from.Address.User
+	}
+	p.startCall(&CallRecord{
+		ID: c.recordID, Number: number, Caller: caller, Peer: peer.Name,
+		Rule: rule.Name, Started: c.start.UTC().Format(time.RFC3339Nano),
+		Result: "in progress",
+	})
+	p.callEvent(c.recordID, "caller", "leaf", "INVITE", 0, "")
+	p.callEvent(c.recordID, "leaf", "caller", "", 100, "Trying")
 	var once sync.Once
 	tx.OnCancel(func(*sip.Request) { once.Do(func() { close(c.cancelled) }) })
 	c.run(number)
@@ -617,7 +634,9 @@ func (p *Proxy) onAck(req *sip.Request, _ sip.ServerTransaction) {
 	out.SetDestination(dest)
 	if err := s.client.WriteRequest(out, sipgo.ClientRequestAddVia, s.laddrOpt()); err != nil {
 		p.log.Warn("ACK not forwarded", "dest", dest, "error", err)
+		return
 	}
+	p.callEvent(callID(req), "caller", "leaf", "ACK", 0, "")
 }
 
 func (p *Proxy) onStrayCancel(req *sip.Request, tx sip.ServerTransaction) {
@@ -646,6 +665,8 @@ func (p *Proxy) onOther(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	if req.Method == sip.BYE {
 		p.state.CallEnded(callID(req))
+		p.callEvent(callID(req), "caller", "leaf", "BYE", 0, "")
+		defer p.callEnded(callID(req))
 	}
 	p.relay(req, tx)
 }
@@ -657,6 +678,9 @@ func (p *Proxy) relay(req *sip.Request, tx sip.ServerTransaction) {
 	dest := nextHop(out)
 	s := p.sideFor(dest)
 	out.SetDestination(dest)
+	if req.Method != sip.BYE {
+		p.callEvent(callID(req), "caller", "leaf", string(req.Method), 0, "")
+	}
 	ctx, err := s.client.TransactionRequest(context.Background(), out, sipgo.ClientRequestAddVia, s.laddrOpt())
 	if err != nil {
 		p.log.Warn("in-dialog request not forwarded", "method", req.Method, "dest", dest, "error", err)
@@ -677,6 +701,8 @@ func (p *Proxy) relay(req *sip.Request, tx sip.ServerTransaction) {
 			if res.StatusCode == 100 {
 				continue
 			}
+			p.callEvent(callID(req), dest, "leaf", "", int(res.StatusCode), "")
+			p.callEvent(callID(req), "leaf", "caller", "", int(res.StatusCode), "")
 			_ = tx.Respond(stripVia(res))
 			if res.StatusCode >= 200 {
 				return
@@ -734,6 +760,7 @@ type call struct {
 	rule      *Rule
 	caps      []string
 	start     time.Time
+	recordID  string // Call-ID of the stored record for the web UI
 	cancelled chan struct{}
 
 	ringing  bool
@@ -752,6 +779,18 @@ func (c *call) run(number string) {
 	rule := c.rule
 	var result string
 	defer func() {
+		// A call that did not reach a member still gets a final row so the
+		// ladder explains the outcome the caller saw.
+		switch result {
+		case "relayed":
+		case "cancelled":
+			c.p.callEvent(c.recordID, "leaf", "caller", "", 487, "call cancelled")
+		case "503":
+			c.p.callEvent(c.recordID, "leaf", "caller", "", 503, "")
+		default:
+			c.p.callEvent(c.recordID, "leaf", "caller", "", 500, result)
+		}
+		c.p.finishCall(c.recordID, result)
 		c.p.log.Info("call", "call_id", callID(c.req), "number", number, "rule", rule.Name,
 			"tried", strings.Join(c.tried, ","), "result", result, "ms", time.Since(c.start).Milliseconds())
 	}()
@@ -849,9 +888,17 @@ func (c *call) build(m *Member, ruri sip.Uri) *sip.Request {
 // attempt sends one INVITE and follows it to an outcome: done (a final
 // response was relayed or the call ended) or next (fail over).
 func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline time.Duration, failoverOn map[string]bool) outcome {
+	leg := CallLeg{Member: m.Key, StartMs: time.Since(c.start).Milliseconds(), Outcome: "failed"}
+	defer func() {
+		leg.Ms = time.Since(c.start).Milliseconds() - leg.StartMs
+		c.p.addCallLeg(c.recordID, leg)
+	}()
+	c.p.callEvent(c.recordID, "leaf", m.Key, "INVITE", 0, "")
 	s := c.p.lan
 	ctx, err := s.client.TransactionRequest(context.Background(), out, sipgo.ClientRequestAddVia, s.laddrOpt())
 	if err != nil {
+		leg.Outcome = "transport_error"
+		c.p.callEvent(c.recordID, "leaf", m.Key, "", 0, "INVITE not sent: "+err.Error())
 		c.p.log.Warn("attempt not sent", "member", m.Key, "error", err)
 		c.failMember(m)
 		if failoverOn["transport_error"] {
@@ -918,29 +965,44 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 						deadlineT.Stop()
 						ringT = time.After(ringingTimeout)
 					}
+					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "")
+					c.p.callEvent(c.recordID, "leaf", "caller", "", code, "")
 					_ = c.tx.Respond(stripVia(res))
 				}
 			case code < 300:
 				if abandoned || c.canceled {
 					// The caller already has a final response (487, 503, or
 					// another member's answer): this is a late answer.
+					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "late answer, not relayed")
 					c.p.handleLate2xx(s, res, out)
 					return done
 				}
+				leg.Status = code
+				leg.Outcome = "answered"
+				c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "")
+				c.p.callEvent(c.recordID, "leaf", "caller", "", code, "")
 				c.p.state.CallStarted(callID(c.req), m.Key)
 				_ = c.tx.Respond(stripVia(res))
 				return done
 			default:
 				mark(true)
+				leg.Status = code
 				if c.canceled {
+					leg.Outcome = "cancelled"
+					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "caller cancelled")
 					return done // the caller already has its 487
 				}
 				if code >= 500 && code < 600 {
 					c.failMember(m)
 				}
 				if code >= 500 && code < 600 && !c.ringing && failoverOn["5xx"] {
+					leg.Outcome = "failover"
+					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "trying next member")
 					return next
 				}
+				leg.Outcome = "rejected"
+				c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "")
+				c.p.callEvent(c.recordID, "leaf", "caller", "", code, "")
 				_ = c.tx.Respond(stripVia(res))
 				return done
 			}
@@ -949,10 +1011,14 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			// Timer B or a transport error, with no final response.
 			mark(true)
 			if c.canceled {
+				leg.Outcome = "cancelled"
 				return done
 			}
+			leg.Outcome = "transport_error"
+			c.p.callEvent(c.recordID, m.Key, "leaf", "", 0, "no final response")
 			c.failMember(m)
 			if !c.ringing && failoverOn["transport_error"] {
+				leg.Outcome = "failover"
 				return next
 			}
 			respond(c.tx, c.req, 408, "Request Timeout")
@@ -964,10 +1030,14 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			mark(true)
 			ctx.Terminate()
 			if c.canceled {
+				leg.Outcome = "cancelled"
 				return done
 			}
+			leg.Outcome = "timeout"
+			c.p.callEvent(c.recordID, m.Key, "leaf", "", 0, "attempt timeout")
 			c.failMember(m)
 			if failoverOn["timeout"] {
+				leg.Outcome = "failover"
 				return next
 			}
 			respond(c.tx, c.req, 408, "Request Timeout")
@@ -977,8 +1047,11 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			// No 18x within the setup deadline: end the call here.
 			mark(true)
 			if c.canceled {
+				leg.Outcome = "cancelled"
 				return done // the caller already has its 487
 			}
+			leg.Outcome = "setup_timeout"
+			c.p.callEvent(c.recordID, m.Key, "leaf", "", 0, "setup deadline reached")
 			if provisional {
 				sendCancel()
 			} else {
@@ -990,8 +1063,11 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		case <-ringT:
 			mark(true)
 			if c.canceled {
+				leg.Outcome = "cancelled"
 				return done // the caller already has its 487
 			}
+			leg.Outcome = "no_answer"
+			c.p.callEvent(c.recordID, m.Key, "leaf", "", 408, "ringing timeout")
 			c.failMember(m)
 			sendCancel()
 			respond(c.tx, c.req, 408, "Request Timeout")

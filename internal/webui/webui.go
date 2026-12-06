@@ -31,6 +31,8 @@ const (
 // re-reads that file and swaps it into the running proxy.
 type Options struct {
 	Snapshot    func() proxy.Snapshot
+	Calls       func() []proxy.CallRecord
+	Ladder      func(id string) (proxy.CallRecord, bool)
 	Token       string
 	EditorToken string
 	Path        string
@@ -108,6 +110,27 @@ func New(opts Options) (http.Handler, error) {
 	})
 	api.HandleFunc("GET /api/v1/config/history", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.historySnapshot())
+	})
+	api.HandleFunc("GET /api/v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		calls := []proxy.CallRecord{}
+		if opts.Calls != nil {
+			calls = opts.Calls()
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Calls []proxy.CallRecord `json:"calls"`
+		}{Calls: calls})
+	})
+	api.HandleFunc("GET /api/v1/calls/{id}/ladder", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Ladder == nil {
+			http.NotFound(w, r)
+			return
+		}
+		rec, ok := opts.Ladder(r.PathValue("id"))
+		if !ok {
+			http.Error(w, "call not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
 	})
 	api.HandleFunc("PUT /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		if role(r) != "editor" {
@@ -336,6 +359,10 @@ button{padding:7px 12px;font:inherit}pre{overflow:auto;white-space:pre-wrap}
 <button id="load">Load</button></p>
 <p id="error" class="down"></p>
 <div id="view"></div>
+<h2>Recent calls</h2>
+<p class="muted">The last 50 calls that matched a rule, newest first. Select a Call-ID for its ladder. The store is in memory only.</p>
+<div id="calls"></div>
+<div id="ladder"></div>
 <h2>Apply config</h2>
 <p class="muted">Check shows the same diagnostics as <code>callstork check</code>. Apply writes the file, reloads the leaf and records the result. Listen-address changes need a restart.</p>
 <textarea id="yaml" spellcheck="false"></textarea>
@@ -349,7 +376,15 @@ function table(headers, rows) {
   const t = el('table'), head = el('thead'), hr = el('tr');
   headers.forEach(h => hr.appendChild(el('th', h))); head.appendChild(hr); t.appendChild(head);
   const body = el('tbody');
-  rows.forEach(cells => { const tr = el('tr'); cells.forEach(c => tr.appendChild(el('td', c))); body.appendChild(tr); });
+  rows.forEach(cells => {
+    const tr = el('tr');
+    cells.forEach(c => {
+      const td = el('td');
+      if (c instanceof Node) td.appendChild(c); else td.textContent = c;
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
   t.appendChild(body); return t;
 }
 function show(s) {
@@ -373,6 +408,27 @@ function show(s) {
   v.appendChild(el('h2', 'Registrations'));
   v.appendChild(table(['peer','registrar','state','expires','last error'], s.registrations.map(r =>
     [r.peer, r.registrar, r.state, r.expires || '—', r.last_error || '—'])));
+}
+function showCalls(calls) {
+  const out = $('calls'); out.replaceChildren();
+  if (!calls || !calls.length) { out.appendChild(el('p', 'No calls yet.')); return; }
+  out.appendChild(table(['started','caller','number','rule','members tried','result','ms'],
+    calls.map(c => {
+      const id = el('button', c.id);
+      id.title = 'Show ladder';
+      id.addEventListener('click', () => showLadder(c.id));
+      return [c.started, c.caller || '—', c.number, c.rule,
+              (c.legs || []).map(l => l.member + ' ' + l.outcome).join(', ') || '—',
+              c.result, c.ms];
+    })));
+}
+async function showLadder(id) {
+  const out = $('ladder'); out.replaceChildren();
+  const rec = await request('/api/v1/calls/' + encodeURIComponent(id) + '/ladder', $('token').value);
+  if (rec.error) { out.appendChild(el('p', rec.error)); return; }
+  out.appendChild(el('h3', (rec.number || 'call') + ' — ' + rec.rule + ' — ' + rec.result));
+  out.appendChild(table(['at ms','from','to','message'], (rec.ladder || []).map(e =>
+    [e.at_ms, e.from, e.to, e.method || (e.status ? 'SIP ' + e.status : e.detail || '—')])));
 }
 function showDiags(result) {
   const out = $('diags'); out.replaceChildren();
@@ -402,6 +458,8 @@ async function refresh() {
     const history = await request('/api/v1/config/history', token);
     $('history').replaceChildren(table(['at','result','detail'], (history || []).map(h =>
       [h.at, h.result, h.detail || (h.diagnostics || []).map(d => d.message).join('; ')])));
+    const calls = await request('/api/v1/calls', token);
+    showCalls(calls.calls || []);
   } catch (e) { $('error').textContent = String(e); }
 }
 $('load').addEventListener('click', refresh);

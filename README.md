@@ -7,7 +7,8 @@ point into it. The behaviour it requires is captured here by the config
 contract, the reference config and the wire scenarios.
 Decisions made so far: [`docs/decisions.md`](docs/decisions.md).
 Stack probe: [`docs/stack-probe.md`](docs/stack-probe.md).
-Optional web UI for viewing and editing the config: [`docs/web-ui.md`](docs/web-ui.md).
+Optional web UI for viewing and editing the config, with recent calls and a
+ladder view: [`docs/web-ui.md`](docs/web-ui.md).
 
 CallStork is a carrier-facing (more generally, *peer-facing*) inbound SIP dispatcher:
 it matches the dialled number, applies ordered rules and rewrites, and distributes
