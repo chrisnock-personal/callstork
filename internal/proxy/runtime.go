@@ -352,6 +352,29 @@ func (rt *Runtime) LANFor(ip netip.Addr) bool {
 	return false
 }
 
+// IsDialogDest reports whether an in-dialog request may be sent to hostport
+// (host:port, as nextHop returns it). The only destinations a dialog we
+// Record-Routed legitimately has are a configured pool member (the PBX side)
+// or a peer address (the carrier side). Anything else would let a forged
+// in-dialog request reach an arbitrary host (#42). Members are matched by their
+// configured address, the same host:port that nextHop builds, so a member named
+// by hostname works without a DNS lookup.
+func (rt *Runtime) IsDialogDest(hostport string) bool {
+	for _, pool := range rt.Pools {
+		for _, m := range pool.Members {
+			if hostPort(m.URI) == hostport {
+				return true
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && rt.PeerFor(ip) != nil
+}
+
 // Normalise applies strip_plus and strip_leading_zero to a dialled number.
 func (rt *Runtime) Normalise(n string) string {
 	if rt.StripPlus {

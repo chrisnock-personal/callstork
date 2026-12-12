@@ -116,6 +116,72 @@ func TestLANForOnlyKnowsConfiguredAddresses(t *testing.T) {
 	}
 }
 
+// dialogTestRequestRoutes builds an in-dialog request with a chosen Request-URI
+// and one Route header per entry, so a test can put our own Route first and a
+// second hop after it.
+func dialogTestRequestRoutes(t *testing.T, method sip.RequestMethod, ruri, source string, routes ...string) *sip.Request {
+	t.Helper()
+	raw := fmt.Sprintf("%s %s SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP 198.51.100.7:5060;branch=z9hG4bK-dest-%s\r\n"+
+		"From: <sip:caller@198.51.100.7>;tag=from-tag\r\n"+
+		"To: <sip:1000@10.0.0.12>;tag=forged\r\n"+
+		"Call-ID: dialog-dest-test\r\n"+
+		"CSeq: 1 %s\r\n"+
+		"Max-Forwards: 69\r\n", method, ruri, method, method)
+	for _, r := range routes {
+		raw += "Route: " + r + "\r\n"
+	}
+	raw += "Content-Length: 0\r\n\r\n"
+	msg, err := sip.ParseMessage([]byte(raw))
+	if err != nil {
+		t.Fatalf("parse %s: %v", method, err)
+	}
+	req := msg.(*sip.Request)
+	req.SetSource(source)
+	return req
+}
+
+// #42: an in-dialog request is relayed only when its next hop is a pool member
+// or a peer. A forged request from a peer that names some other host, through
+// our Route or a second Route, is refused before anything is sent.
+func TestDialogRouteChecksDestination(t *testing.T) {
+	ourRoute := "<sip:203.0.113.5:5060;lr>"
+	carrierRoute := "<sip:198.51.100.9:5060;lr>"
+	cases := []struct {
+		name   string
+		method sip.RequestMethod
+		ruri   string
+		source string
+		routes []string
+		want   routeOutcome
+	}{
+		{"forged in-dialog INVITE from peer to a non-member", sip.INVITE,
+			"sip:9999@10.0.0.99:5060", "198.51.100.7:5060", []string{ourRoute}, refuseDest},
+		{"forged in-dialog INVITE from peer, next Route is a non-member", sip.INVITE,
+			"sip:1000@10.0.0.12", "198.51.100.7:5060", []string{ourRoute, "<sip:10.0.0.99:5060;lr>"}, refuseDest},
+		{"in-dialog INVITE from peer to a hostname that is not a member", sip.INVITE,
+			"sip:9999@internal.example:5060", "198.51.100.7:5060", []string{ourRoute}, refuseDest},
+		{"in-dialog BYE from peer to a non-member", sip.BYE,
+			"sip:1000@10.0.0.99", "198.51.100.7:5060", []string{ourRoute}, refuseDest},
+		{"in-dialog ACK from peer to a non-member", sip.ACK,
+			"sip:1000@10.0.0.99", "198.51.100.7:5060", []string{ourRoute}, refuseDest},
+		{"in-dialog BYE from peer to a pool member", sip.BYE,
+			"sip:1000@10.0.0.12", "198.51.100.7:5060", []string{ourRoute}, relayDialog},
+		{"in-dialog BYE from pool member to the carrier", sip.BYE,
+			"sip:1000@10.0.0.12", "10.0.0.12:5060", []string{ourRoute, carrierRoute}, relayDialog},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := dialogTestProxy()
+			req := dialogTestRequestRoutes(t, tc.method, tc.ruri, tc.source, tc.routes...)
+			popped := p.popRoutes(req)
+			if got := p.dialogRoute(req, popped); got != tc.want {
+				t.Fatalf("decision = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A cloned request shares sipgo's Max-Forwards header pointer: headerClone
 // returns the same header. Decrementing it in place lowered the caller's own
 // request, so each failover attempt started one hop shorter (69, then 68).
