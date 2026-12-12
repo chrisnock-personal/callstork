@@ -2,6 +2,8 @@ module github.com/chrisnock-personal/callstork
 
 go 1.26
 
+toolchain go1.26.12
+
 require (
 	github.com/emiago/sipgo v1.7.4
 	gopkg.in/yaml.v3 v3.0.1
