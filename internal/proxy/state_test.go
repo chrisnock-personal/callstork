@@ -101,6 +101,59 @@ func TestHealthAccept(t *testing.T) {
 	}
 }
 
+// #43: a call whose BYE never reached the leaf must not hold its member's
+// least-calls count or its owner entry forever. Sweeping past the maximum call
+// age releases it; a call that is still young stays counted.
+func TestSweepReleasesStaleCallAndKeepsYoungOne(t *testing.T) {
+	s := NewState()
+	t0 := time.Now()
+	s.callStarted("old", "m1", t0)
+	s.callStarted("young", "m1", t0.Add(11*time.Hour))
+	if got := s.Calls("m1"); got != 2 {
+		t.Fatalf("Calls before sweep = %d, want 2", got)
+	}
+
+	if n := s.SweepStale(t0.Add(11*time.Hour + time.Minute)); n != 0 {
+		t.Fatalf("sweep at 11h released %d, want 0 (nothing is past 12h yet)", n)
+	}
+	if n := s.SweepStale(t0.Add(13 * time.Hour)); n != 1 {
+		t.Fatalf("sweep at 13h released %d, want 1 (only the call started at t0)", n)
+	}
+	if got := s.Calls("m1"); got != 1 {
+		t.Errorf("Calls after sweep = %d, want 1 (the young call still counts)", got)
+	}
+	if _, ok := s.owner["old"]; ok {
+		t.Errorf("stale owner entry was not removed")
+	}
+	if len(s.owner) != 1 {
+		t.Errorf("owner entries = %d, want 1", len(s.owner))
+	}
+
+	// A late BYE for the released call is a no-op: nothing goes negative and the
+	// young call is untouched.
+	s.CallEnded("old")
+	if got := s.Calls("m1"); got != 1 {
+		t.Errorf("Calls after late BYE for swept call = %d, want 1", got)
+	}
+	s.CallEnded("young")
+	if got := s.Calls("m1"); got != 0 {
+		t.Errorf("Calls after the young call's BYE = %d, want 0", got)
+	}
+}
+
+// A stale call that was swept must not be counted again if the same Call-ID
+// is answered afresh later, and the count must never go below zero.
+func TestSweepDoesNotDoubleCount(t *testing.T) {
+	s := NewState()
+	t0 := time.Now()
+	s.callStarted("c1", "m1", t0)
+	s.SweepStale(t0.Add(13 * time.Hour))
+	s.callStarted("c1", "m1", t0.Add(13*time.Hour))
+	if got := s.Calls("m1"); got != 1 {
+		t.Errorf("Calls after re-answer of swept Call-ID = %d, want 1", got)
+	}
+}
+
 func keys(members []*Member) []string {
 	out := make([]string, 0, len(members))
 	for _, m := range members {
