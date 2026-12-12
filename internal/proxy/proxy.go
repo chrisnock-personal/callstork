@@ -505,14 +505,21 @@ type routeOutcome int
 const (
 	relayDialog routeOutcome = iota // a dialog we routed, from a known source
 	refusePeer                      // source is neither a peer nor a LAN-side address
+	refuseDest                      // destination is neither a pool member nor a peer
 	noDialog                        // in-dialog, but we didn't Record-Route it
 	notAllowed                      // out-of-dialog, not a request for us
 )
 
 // dialogRoute is the has_totag() + loose_route() pattern from the reference
 // config, with the allowlist applied before relaying. Only a request in a
-// dialog we Record-Routed, from a peer or one of our LAN-side addresses, may go
-// out; anything else is answered locally and never forwarded.
+// dialog we Record-Routed, from a peer or one of our LAN-side addresses, and
+// headed for a pool member or a peer, may go out; anything else is answered
+// locally and never forwarded.
+//
+// The destination check stops a forged in-dialog request from reaching an
+// arbitrary host (#42). It is a partial fix: a peer can still send a forged
+// in-dialog request to a real pool member. Signing the Record-Route would close
+// that too; see docs/decisions.md.
 func (p *Proxy) dialogRoute(req *sip.Request, popped bool) routeOutcome {
 	if !inDialog(req) {
 		return notAllowed
@@ -532,6 +539,9 @@ func (p *Proxy) dialogRoute(req *sip.Request, popped bool) routeOutcome {
 	if rt.PeerFor(src) == nil && !rt.LANFor(src) {
 		return refusePeer
 	}
+	if !rt.IsDialogDest(nextHop(req)) {
+		return refuseDest
+	}
 	return relayDialog
 }
 
@@ -544,6 +554,10 @@ func (p *Proxy) allowDialog(req *sip.Request, tx sip.ServerTransaction, popped b
 	case refusePeer:
 		p.log.Info("refused in-dialog request", "from", req.Source(), "method", req.Method,
 			"call_id", callID(req))
+		respond(tx, req, 403, "Forbidden")
+	case refuseDest:
+		p.log.Info("refused in-dialog request to unknown destination", "from", req.Source(),
+			"to", nextHop(req), "method", req.Method, "call_id", callID(req))
 		respond(tx, req, 403, "Forbidden")
 	case noDialog:
 		respond(tx, req, 481, "Call/Transaction Does Not Exist")
