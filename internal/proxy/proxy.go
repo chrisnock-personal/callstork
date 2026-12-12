@@ -28,6 +28,8 @@ const (
 	ringingTimeout = 3 * time.Minute
 	// RFC 5626 §3.5: a double CRLF on a connected transport is a keep-alive.
 	keepAliveInterval = 30 * time.Second
+	// How often counted calls older than the maximum call age are released (#43).
+	callSweepInterval = 10 * time.Minute
 )
 
 // Proxy is one running leaf.
@@ -170,6 +172,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 	p.startProbes(rt)
 	p.startRegistrations(rt)
 	p.startKeepAlives(ctx)
+	p.startCallSweep(ctx)
 	p.log.Info("listening", "peer", rt.Peer.Listen+"/"+rt.Peer.Transport,
 		"lan", rt.LAN.Listen+"/"+rt.LAN.Transport, "double_record_route", rt.DoubleRR)
 	select {
@@ -297,6 +300,23 @@ func (p *Proxy) startProbes(rt *Runtime) {
 // connections. sipgo already reuses those connections; this keeps idle ones
 // (and any NAT in front of them) alive. The runtime is re-read on every tick
 // so a config reload changes the set of members being kept alive.
+func (p *Proxy) startCallSweep(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(callSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if n := p.state.SweepStale(now); n > 0 {
+					p.log.Info("released stale call counts", "calls", n)
+				}
+			}
+		}
+	}()
+}
+
 func (p *Proxy) startKeepAlives(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(keepAliveInterval)
