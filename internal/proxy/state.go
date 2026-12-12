@@ -19,16 +19,30 @@ type State struct {
 	down      map[string]bool           // failed OPTIONS probe
 	downUntil map[string]time.Time      // passive failure cool-down
 	calls     map[string]int            // member key -> answered calls
-	owner     map[string]string         // Call-ID -> member key, until BYE
+	owner     map[string]ownedCall      // Call-ID -> member and start time, until BYE or expiry
 	rr        map[string]int            // pool name -> next index
 	weights   map[string]map[string]int // pool -> member key -> current weight
+	maxAge    time.Duration             // longest a call is counted before it is released
 }
+
+// ownedCall is a call counted against a member, until its BYE or expiry.
+type ownedCall struct {
+	key   string
+	since time.Time
+}
+
+// defaultMaxCallAge bounds how long a counted call can hold a member's
+// least-calls count. A BYE that never reaches the leaf (lost, a crashed
+// endpoint, a session-timer expiry, a PBX failover) would otherwise hold it
+// forever (#43). Calls longer than this are not expected in practice.
+const defaultMaxCallAge = 12 * time.Hour
 
 func NewState() *State {
 	return &State{
 		down: map[string]bool{}, downUntil: map[string]time.Time{},
-		calls: map[string]int{}, owner: map[string]string{},
+		calls: map[string]int{}, owner: map[string]ownedCall{},
 		rr: map[string]int{}, weights: map[string]map[string]int{},
+		maxAge: defaultMaxCallAge,
 	}
 }
 
@@ -83,12 +97,16 @@ func (s *State) Calls(key string) int {
 
 // CallStarted counts an answered call against a member.
 func (s *State) CallStarted(callID, key string) {
+	s.callStarted(callID, key, time.Now())
+}
+
+func (s *State) callStarted(callID, key string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, seen := s.owner[callID]; seen {
 		return
 	}
-	s.owner[callID] = key
+	s.owner[callID] = ownedCall{key: key, since: now}
 	s.calls[key]++
 }
 
@@ -96,12 +114,34 @@ func (s *State) CallStarted(callID, key string) {
 func (s *State) CallEnded(callID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if key, ok := s.owner[callID]; ok {
+	s.releaseLocked(callID)
+}
+
+// releaseLocked drops one counted call. The caller holds s.mu.
+func (s *State) releaseLocked(callID string) {
+	if c, ok := s.owner[callID]; ok {
 		delete(s.owner, callID)
-		if s.calls[key] > 0 {
-			s.calls[key]--
+		if s.calls[c.key] > 0 {
+			s.calls[c.key]--
 		}
 	}
+}
+
+// SweepStale releases every counted call older than the maximum call age, so a
+// BYE that never reached the leaf can't hold a member's count or its owner entry
+// forever. It returns how many were released. A released call that later sends
+// its BYE is a no-op, so nothing is counted twice.
+func (s *State) SweepStale(now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	released := 0
+	for callID, c := range s.owner {
+		if now.Sub(c.since) > s.maxAge {
+			s.releaseLocked(callID)
+			released++
+		}
+	}
+	return released
 }
 
 // order returns the members to try for one call. The rotation cursor and
