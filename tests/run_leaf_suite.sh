@@ -12,6 +12,10 @@
 #   CALLSTORK=path           an already-built binary (default: build one)
 #   LEAF_TRACE=1             run the leaf with --trace (every SIP message in its log)
 set -uo pipefail
+# #47: the Record-Route signing key must survive a leaf restart, or a call that
+# is up loses its BYE route. Use the configured secret, or one random key for
+# this whole run (a restart inside the run keeps it).
+export CALLSTORK_RECORD_ROUTE_SECRET=${CALLSTORK_RECORD_ROUTE_SECRET:-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')}
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-"$repo/out/leaf"}

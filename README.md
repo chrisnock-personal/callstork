@@ -203,6 +203,14 @@ INVITE ...
 See [`tests/README.md`](tests/README.md) for the fake PBX behaviours and how to
 compare traces against Kamailio and, later, the built leaf.
 
+## In-dialog routing and the signing secret
+
+Mid-call requests (BYE, re-INVITE, in-dialog OPTIONS) are relayed only when
+their Record-Route is signed for the member they go to. Set
+`CALLSTORK_RECORD_ROUTE_SECRET` to the same value on every instance, or a
+restart drops the routing of calls that are up. Details, rollout steps and the
+peer-prefix caveat are in [`docs/decisions.md`](docs/decisions.md#signed-record-route-47).
+
 ## Phase 0 exit criteria
 
 - [x] Decisions recorded, including the source-agnostic peer change.

@@ -1,0 +1,45 @@
+{
+  "name": "forged_in_dialog_reinvite",
+  "description": "#47: an in-dialog re-INVITE whose Record-Route lost its signature is refused 403 and never reaches the pool member.",
+  "duration": 4,
+  "uac": {
+    "number": "447700900999"
+  },
+  "pbxs": {
+    "a": {
+      "behavior": "answer_200"
+    },
+    "b": {
+      "behavior": "answer_200"
+    }
+  },
+  "steps": [
+    {
+      "at": 0,
+      "action": "invite"
+    },
+    {
+      "at": 0.5,
+      "action": "forged_reinvite"
+    }
+  ],
+  "expect": {
+    "final_status": 200,
+    "dialog": true,
+    "pbx_used": [
+      "a"
+    ],
+    "ruri_user": "07700900999",
+    "dialog_responses": {
+      "re-INVITE": 403
+    },
+    "pbx_not_received": {
+      "a": [
+        "re-INVITE"
+      ],
+      "b": [
+        "re-INVITE"
+      ]
+    }
+  }
+}

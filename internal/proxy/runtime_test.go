@@ -236,7 +236,7 @@ func TestHealthAndRewriteCompile(t *testing.T) {
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "447700900999", Host: "127.0.0.1"})
 	req.AppendHeader(sip.NewHeader("P-Asserted-Identity", `<sip:1000@127.0.0.1>`))
 	req.AppendHeader(sip.NewHeader("X-Kept", "yes"))
-	c := &call{rt: rt, req: req, rule: &rt.Rules[1]}
+	c := &call{p: &Proxy{rrKey: []byte("runtime-test-key")}, rt: rt, req: req, rule: &rt.Rules[1]}
 	out := c.build(pool.Members[0], sip.Uri{Scheme: "sip", User: "07700900999", Host: "127.0.0.1", Port: 5071})
 	if len(out.GetHeaders("P-Asserted-Identity")) != 0 {
 		t.Error("P-Asserted-Identity should have been removed")

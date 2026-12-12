@@ -622,7 +622,7 @@ class Uac(SipEndpoint):
             self.leaf,
         )
 
-    def _send_dialog_request(self, method: str) -> None:
+    def _send_dialog_request(self, method: str, strip_signature: bool = False) -> None:
         dialog = self.dialog
         if dialog is None:
             return
@@ -637,7 +637,9 @@ class Uac(SipEndpoint):
             ("CSeq", f"{dialog.cseq} {method}"),
         ]
         for route in dialog.route_set:
-            headers.append(("Route", route))
+            # #47: a peer that copies our Record-Route but drops its rrsig
+            # parameter must be refused.
+            headers.append(("Route", re.sub(r";rrsig=[0-9a-f]+", "", route) if strip_signature else route))
         headers.append(("Contact", f"<{dialog.local_uri}>"))
         if method == "INVITE":
             headers.append(("Content-Type", "application/sdp"))
@@ -654,6 +656,9 @@ class Uac(SipEndpoint):
 
     def in_dialog_options(self) -> None:
         self._send_dialog_request("OPTIONS")
+
+    def forged_reinvite(self) -> None:
+        self._send_dialog_request("INVITE", strip_signature=True)
 
     def ack_2xx(self) -> None:
         dialog = self.dialog
