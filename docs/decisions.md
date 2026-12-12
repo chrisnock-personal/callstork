@@ -40,3 +40,26 @@ Phase 1 code targets **Go 1.26**, not the 1.25 used for the stack probe:
 (unbounded allocation from a peer-declared frame length) is in v1.5.0, which
 requires Go 1.26. `govulncheck` runs in CI and reports no known
 vulnerabilities.
+
+## In-dialog relay destination (#42)
+
+An in-dialog request (To has a tag, our Route on top) was relayed from any
+allowlisted peer, or from a LAN-side address, to whatever its next Route or
+Request-URI named. A forged request could therefore reach an arbitrary host
+and skip the number rules and pools.
+
+**Decision (partial):** a request is relayed only when its next hop is a
+configured pool member or an address inside a peer's allow list. Anything else
+is answered `403 Forbidden` and logged as `refused in-dialog request to unknown
+destination`. Members are matched by their configured host:port (no DNS
+lookup), so a member named by hostname matches only when the in-dialog next hop
+uses that same name.
+
+**Remaining gap:** a peer can still send a forged in-dialog request to a real
+pool member, because the destination check cannot tell a genuine dialog from a
+forged one. The full fix is to sign the Record-Route: add an HMAC over Call-ID,
+from-tag and the chosen member, keyed with a per-process or configured secret,
+and accept only Routes whose HMAC matches on `popRoutes`. Not done here; it
+needs a config key and a rollout plan, so it is a follow-up.
+
+Tests: `TestDialogRouteChecksDestination` in `internal/proxy/dialog_test.go`.
