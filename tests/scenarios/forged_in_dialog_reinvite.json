@@ -2,6 +2,7 @@
   "name": "forged_in_dialog_reinvite",
   "description": "#47: an in-dialog re-INVITE whose Record-Route lost its signature is refused 403 and never reaches the pool member.",
   "duration": 4,
+  "leaf_only": true,
   "uac": {
     "number": "447700900999"
   },

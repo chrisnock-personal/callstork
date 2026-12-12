@@ -302,10 +302,8 @@ func (p *Proxy) startProbes(rt *Runtime) {
 	(&prober{client: p.lan.client, laddr: p.lan.laddr, state: p.state, log: p.log}).run(ctx, rt)
 }
 
-// startKeepAlives sends RFC 5626 double-CRLF pings on pooled TCP/TLS
-// connections. sipgo already reuses those connections; this keeps idle ones
-// (and any NAT in front of them) alive. The runtime is re-read on every tick
-// so a config reload changes the set of members being kept alive.
+// startCallSweep releases the call counts of calls whose BYE never arrived,
+// once per callSweepInterval.
 func (p *Proxy) startCallSweep(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(callSweepInterval)
@@ -323,6 +321,10 @@ func (p *Proxy) startCallSweep(ctx context.Context) {
 	}()
 }
 
+// startKeepAlives sends RFC 5626 double-CRLF pings on pooled TCP/TLS
+// connections. sipgo already reuses those connections; this keeps idle ones
+// (and any NAT in front of them) alive. The runtime is re-read on every tick
+// so a config reload changes the set of members being kept alive.
 func (p *Proxy) startKeepAlives(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(keepAliveInterval)

@@ -2,6 +2,8 @@ package testcmd
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,6 +117,9 @@ func RunScenarios(o ScenarioOptions, out io.Writer) error {
 		return err
 	}
 
+	if err := ensureRecordRouteSecret(); err != nil {
+		return err
+	}
 	fails, skips := 0, 0
 	for _, scenario := range paths {
 		name := strings.TrimSuffix(filepath.Base(scenario), ".json")
@@ -150,6 +155,20 @@ func RunScenarios(o ScenarioOptions, out io.Writer) error {
 		return fmt.Errorf("%d wire scenario(s) failed", fails)
 	}
 	return nil
+}
+
+// ensureRecordRouteSecret gives every leaf started in this run the same
+// Record-Route signing key (#47). A restart inside a scenario must keep the
+// key, or a call that is up loses its route. A key set by the caller wins.
+func ensureRecordRouteSecret() error {
+	if os.Getenv("CALLSTORK_RECORD_ROUTE_SECRET") != "" {
+		return nil
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return fmt.Errorf("record-route key: %w", err)
+	}
+	return os.Setenv("CALLSTORK_RECORD_ROUTE_SECRET", hex.EncodeToString(key))
 }
 
 func runOneScenario(py, harness, control, scenario, outDir, leaf string, rr int) (string, string) {
