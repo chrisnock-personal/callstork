@@ -2,12 +2,17 @@ package proxy
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +43,7 @@ type Proxy struct {
 	state *State
 	late  *abandoned // branches we gave up on, to swallow their late 2xx
 	log   *slog.Logger
+	rrKey []byte // signs our Record-Route; fixed for the life of the process
 
 	ua          *sipgo.UserAgent
 	srv         *sipgo.Server
@@ -66,7 +72,7 @@ type side struct {
 
 // New builds a proxy for a runtime. Nothing listens until Run.
 func New(rt *Runtime, log *slog.Logger) (*Proxy, error) {
-	p := &Proxy{state: NewState(), late: newAbandoned(), log: log}
+	p := &Proxy{state: NewState(), late: newAbandoned(), log: log, rrKey: recordRouteKey(log)}
 	p.rt.Store(rt)
 	tlsCfg, err := tlsConfig(rt)
 	if err != nil {
@@ -296,10 +302,8 @@ func (p *Proxy) startProbes(rt *Runtime) {
 	(&prober{client: p.lan.client, laddr: p.lan.laddr, state: p.state, log: p.log}).run(ctx, rt)
 }
 
-// startKeepAlives sends RFC 5626 double-CRLF pings on pooled TCP/TLS
-// connections. sipgo already reuses those connections; this keeps idle ones
-// (and any NAT in front of them) alive. The runtime is re-read on every tick
-// so a config reload changes the set of members being kept alive.
+// startCallSweep releases the call counts of calls whose BYE never arrived,
+// once per callSweepInterval.
 func (p *Proxy) startCallSweep(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(callSweepInterval)
@@ -317,6 +321,10 @@ func (p *Proxy) startCallSweep(ctx context.Context) {
 	}()
 }
 
+// startKeepAlives sends RFC 5626 double-CRLF pings on pooled TCP/TLS
+// connections. sipgo already reuses those connections; this keeps idle ones
+// (and any NAT in front of them) alive. The runtime is re-read on every tick
+// so a config reload changes the set of members being kept alive.
 func (p *Proxy) startKeepAlives(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(keepAliveInterval)
@@ -400,15 +408,43 @@ func (p *Proxy) ours(u sip.Uri) bool {
 	return false
 }
 
-// popRoutes removes the leaf's own Route headers from the top (one, or the
-// RFC 5658 pair). It reports whether there were any.
-func (p *Proxy) popRoutes(req *sip.Request) bool {
-	popped := false
-	for r := req.Route(); r != nil && p.ours(r.Address); r = req.Route() {
-		req.RemoveHeader("Route")
-		popped = true
+// recordRouteKey is the key that signs our Record-Route (#47). It comes from
+// CALLSTORK_RECORD_ROUTE_SECRET, so every instance behind the same config
+// agrees on it. Unset, a random key is made for this process: dialogs already
+// end on restart (call state is in memory), so nothing else is lost.
+func recordRouteKey(log *slog.Logger) []byte {
+	if s := os.Getenv("CALLSTORK_RECORD_ROUTE_SECRET"); s != "" {
+		return []byte(s)
 	}
-	return popped
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(fmt.Sprintf("record-route key: %v", err))
+	}
+	log.Warn("CALLSTORK_RECORD_ROUTE_SECRET is not set; using a random key for this process")
+	return key
+}
+
+// routeSig is the Record-Route signature for a dialog routed to member: an
+// HMAC over Call-ID and the member's address. A Route from one dialog can't
+// be reused to reach another member, because the signature names the member.
+func (p *Proxy) routeSig(callID, member string) string {
+	mac := hmac.New(sha256.New, p.rrKey)
+	mac.Write([]byte(callID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(strings.ToLower(member)))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// popRoutes removes the leaf's own Route headers from the top (one, or the
+// RFC 5658 pair). It returns each popped Route's signature, empty if none.
+func (p *Proxy) popRoutes(req *sip.Request) []string {
+	var sigs []string
+	for r := req.Route(); r != nil && p.ours(r.Address); r = req.Route() {
+		sig, _ := r.Address.UriParams.Get(rrSigParam)
+		sigs = append(sigs, sig)
+		req.RemoveHeader("Route")
+	}
+	return sigs
 }
 
 // nextHop is the first remaining Route, else the Request-URI.
@@ -526,9 +562,13 @@ const (
 	relayDialog routeOutcome = iota // a dialog we routed, from a known source
 	refusePeer                      // source is neither a peer nor a LAN-side address
 	refuseDest                      // destination is neither a pool member nor a peer
+	refuseSig                       // our Route isn't signed for this destination (#47)
 	noDialog                        // in-dialog, but we didn't Record-Route it
 	notAllowed                      // out-of-dialog, not a request for us
 )
+
+// rrSigParam is the Record-Route URI parameter that carries the signature.
+const rrSigParam = "rrsig"
 
 // dialogRoute is the has_totag() + loose_route() pattern from the reference
 // config, with the allowlist applied before relaying. Only a request in a
@@ -537,14 +577,14 @@ const (
 // locally and never forwarded.
 //
 // The destination check stops a forged in-dialog request from reaching an
-// arbitrary host (#42). It is a partial fix: a peer can still send a forged
-// in-dialog request to a real pool member. Signing the Record-Route would close
-// that too; see docs/decisions.md.
-func (p *Proxy) dialogRoute(req *sip.Request, popped bool) routeOutcome {
+// arbitrary host (#42). The signature check (#47) stops a forged one from
+// reaching a real pool member: every popped Route of ours must carry the
+// signature for this Call-ID and the member the request is headed to.
+func (p *Proxy) dialogRoute(req *sip.Request, sigs []string) routeOutcome {
 	if !inDialog(req) {
 		return notAllowed
 	}
-	if !popped {
+	if len(sigs) == 0 {
 		return noDialog
 	}
 	host, _, err := net.SplitHostPort(req.Source())
@@ -559,16 +599,46 @@ func (p *Proxy) dialogRoute(req *sip.Request, popped bool) routeOutcome {
 	if rt.PeerFor(src) == nil && !rt.LANFor(src) {
 		return refusePeer
 	}
-	if !rt.IsDialogDest(nextHop(req)) {
+	dest := nextHop(req)
+	if !rt.IsDialogDest(dest) {
 		return refuseDest
+	}
+	if !p.routeSigned(rt, callID(req), dest, sigs) {
+		return refuseSig
 	}
 	return relayDialog
 }
 
+// routeSigned reports whether every popped Route carries a valid signature for
+// dest. A request headed to a pool member must match that member's signature;
+// one headed to a peer (the carrier side) may match any member's, since the
+// dialog was routed to one of them.
+func (p *Proxy) routeSigned(rt *Runtime, callID, dest string, sigs []string) bool {
+	var members []string
+	if m := rt.memberNamed(dest); m != "" {
+		members = []string{m}
+	} else {
+		members = rt.memberAddrs()
+	}
+	for _, sig := range sigs {
+		ok := false
+		for _, m := range members {
+			if hmac.Equal([]byte(sig), []byte(p.routeSig(callID, m))) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return len(sigs) > 0
+}
+
 // allowDialog relays the request when it passes dialogRoute, otherwise it
 // answers it without forwarding. It reports whether the caller may relay.
-func (p *Proxy) allowDialog(req *sip.Request, tx sip.ServerTransaction, popped bool) bool {
-	switch p.dialogRoute(req, popped) {
+func (p *Proxy) allowDialog(req *sip.Request, tx sip.ServerTransaction, sigs []string) bool {
+	switch p.dialogRoute(req, sigs) {
 	case relayDialog:
 		return true
 	case refusePeer:
@@ -577,6 +647,10 @@ func (p *Proxy) allowDialog(req *sip.Request, tx sip.ServerTransaction, popped b
 		respond(tx, req, 403, "Forbidden")
 	case refuseDest:
 		p.log.Info("refused in-dialog request to unknown destination", "from", req.Source(),
+			"to", nextHop(req), "method", req.Method, "call_id", callID(req))
+		respond(tx, req, 403, "Forbidden")
+	case refuseSig:
+		p.log.Info("refused in-dialog request with a bad Record-Route signature", "from", req.Source(),
 			"to", nextHop(req), "method", req.Method, "call_id", callID(req))
 		respond(tx, req, 403, "Forbidden")
 	case noDialog:
@@ -594,8 +668,8 @@ func (p *Proxy) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	if inDialog(req) {
-		popped := p.popRoutes(req)
-		if p.allowDialog(req, tx, popped) {
+		sigs := p.popRoutes(req)
+		if p.allowDialog(req, tx, sigs) {
 			p.relay(req, tx)
 		}
 		return
@@ -657,8 +731,8 @@ func (p *Proxy) onAck(req *sip.Request, _ sip.ServerTransaction) {
 	if !p.guards(req, nil) {
 		return
 	}
-	popped := p.popRoutes(req)
-	if p.dialogRoute(req, popped) != relayDialog {
+	sigs := p.popRoutes(req)
+	if p.dialogRoute(req, sigs) != relayDialog {
 		return // ACKs get no response: drop it instead
 	}
 	out := req.Clone()
@@ -683,10 +757,10 @@ func (p *Proxy) onOther(req *sip.Request, tx sip.ServerTransaction) {
 	if !p.guards(req, tx) {
 		return
 	}
-	popped := p.popRoutes(req)
+	sigs := p.popRoutes(req)
 	// Out-of-dialog OPTIONS to the leaf itself is answered here. Everything
 	// else has to pass the dialog and source checks before it is relayed.
-	if !inDialog(req) && !popped && p.ours(req.Recipient) {
+	if !inDialog(req) && len(sigs) == 0 && p.ours(req.Recipient) {
 		if req.Method == sip.OPTIONS {
 			respond(tx, req, 200, "OK", sip.NewHeader("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS"))
 		} else {
@@ -694,7 +768,7 @@ func (p *Proxy) onOther(req *sip.Request, tx sip.ServerTransaction) {
 		}
 		return
 	}
-	if !p.allowDialog(req, tx, popped) {
+	if !p.allowDialog(req, tx, sigs) {
 		return
 	}
 	if req.Method == sip.BYE {
@@ -894,11 +968,13 @@ func (c *call) build(m *Member, ruri sip.Uri) *sip.Request {
 	out.SetDestination(m.Key)
 	out.SetTransport(m.Transport)
 	decMaxForwards(out)
+	sig := c.p.routeSig(callID(c.req), m.Key)
 	rr := func(s Socket) *sip.RecordRouteHeader {
 		return &sip.RecordRouteHeader{Address: sip.Uri{Host: s.Advertise, Port: s.Port,
 			// RFC 5658: the transport parameter is required when a proxy
 			// changes transport between two Record-Route hops.
-			UriParams: sip.HeaderParams{{K: "transport", V: s.Transport}, {K: "lr", V: ""}}}}
+			UriParams: sip.HeaderParams{{K: "transport", V: s.Transport}, {K: "lr", V: ""},
+				{K: rrSigParam, V: sig}}}}
 	}
 	if c.rt.DoubleRR {
 		// RFC 5658: the LAN/outgoing side on top, the peer-facing one below.

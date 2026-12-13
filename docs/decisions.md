@@ -55,11 +55,42 @@ destination`. Members are matched by their configured host:port (no DNS
 lookup), so a member named by hostname matches only when the in-dialog next hop
 uses that same name.
 
-**Remaining gap:** a peer can still send a forged in-dialog request to a real
-pool member, because the destination check cannot tell a genuine dialog from a
-forged one. The full fix is to sign the Record-Route: add an HMAC over Call-ID,
-from-tag and the chosen member, keyed with a per-process or configured secret,
-and accept only Routes whose HMAC matches on `popRoutes`. Not done here; it
-needs a config key and a rollout plan, so it is a follow-up.
+## Signed Record-Route (#47)
 
-Tests: `TestDialogRouteChecksDestination` in `internal/proxy/dialog_test.go`.
+The destination check above cannot tell a genuine dialog from a forged one when
+the forged request names a real pool member. So each Record-Route we add now
+carries `rrsig=`: the first 16 bytes of HMAC-SHA256 (hex) over the dialog's
+Call-ID and the member's address (lower-cased). `popRoutes` collects the
+signatures of our popped Routes, and an in-dialog request is relayed only when
+every one of them verifies:
+
+- **Next hop is a pool member:** the signature must name that member.
+- **Next hop is a peer address:** the signature may name any member, since the
+  dialog went to one of them.
+- **Any other next hop, or a missing or wrong signature:** refused `403`.
+
+Member names match case-insensitively, so `PBX.example:5060` and
+`pbx.example:5060` are the same member.
+
+**Key:** `CALLSTORK_RECORD_ROUTE_SECRET`. Set the same value on every instance.
+If it is unset, the leaf uses a random key for its process and logs a warning.
+
+**Rollout:**
+
+- Set the secret before deploying. Without it, a restart changes the key and
+  every call that is up loses its mid-call routing (in-dialog requests get 403
+  until it ends). The wire test `leaf_restart_with_call_up` exists to catch that.
+- Deploy off-peak. Calls set up before the deploy carry Routes with no signature,
+  so their mid-call requests get 403 on the new binary.
+
+**Caveat (peer prefixes):** a signature proves a Route came from us, but when the
+next hop is a peer address it does not bind that address. A broad peer `allow`
+prefix therefore lets a genuine in-dialog request be aimed at any host inside
+it. Keep peer `allow` lists as narrow as the carrier allows.
+
+Tests: `TestDialogRouteChecksDestination`, `TestRouteSigBindsCallIDMemberAndKey`,
+`TestBuildRecordRouteIsSignedForTheMember`, `TestDialogRouteMemberNameIgnoresCase`
+and `TestRecordRouteKeyFromEnvOrRandom` in `internal/proxy/`. Wire test:
+`tests/scenarios/forged_in_dialog_reinvite.json` (fails on the unsigned build,
+passes now). `tests/run_leaf_suite.sh` sets a secret for each run so restarts
+keep the key.

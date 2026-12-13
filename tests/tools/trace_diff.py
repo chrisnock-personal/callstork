@@ -170,6 +170,11 @@ def normalise_route(value: str, port: str | None) -> str:
     # ;transport=udp adds nothing. Keep transport=tcp and friends, which do
     # change the meaning.
     value = re.sub(r"(?i)(sips?:[^;>\s]*);transport=udp\b", r"\1", value)
+    # #47: CallStork signs each Record-Route with a ;rrsig=<hex> parameter that
+    # the Kamailio reference never sends. Leave it out of the comparison; the
+    # signature itself is checked by the unit tests and the leaf-only
+    # forged_in_dialog_reinvite scenario.
+    value = re.sub(r";rrsig=[0-9A-Fa-f]+", "", value)
     return " ".join(value.split())
 
 

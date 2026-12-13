@@ -31,7 +31,7 @@ func TestRecordRouteCarriesTransport(t *testing.T) {
 	y := strings.Replace(strings.Replace(lab, "%LAN%", "6060", 1), "port: 6060 }", "port: 6060, transport: tcp }", 1)
 	rt := compile(t, y)
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "447700900123", Host: "127.0.0.1"})
-	c := &call{rt: rt, req: req, rule: &rt.Rules[0]}
+	c := &call{p: &Proxy{rrKey: []byte("transport-test-key")}, rt: rt, req: req, rule: &rt.Rules[0]}
 	m := &Member{URI: sip.Uri{Host: "192.0.2.10", Port: 5060}, Transport: "tcp"}
 	out := c.build(m, sip.Uri{Scheme: "sip", User: "1000", Host: "192.0.2.10", Port: 5060})
 	if out.Transport() != "tcp" {

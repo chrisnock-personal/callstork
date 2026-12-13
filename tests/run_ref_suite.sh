@@ -59,17 +59,19 @@ skipped=0
 for scenario in "$repo"/tests/scenarios/*.json; do
   name=$(basename "$scenario" .json)
   # Scenarios marked product_only exercise config features the Kamailio
-  # reference deliberately does not implement (see issue #9).
+  # reference deliberately does not implement (see issue #9). Scenarios marked
+  # leaf_only test CallStork's own behaviour, such as the signed Record-Route
+  # check (#47), which the reference never has.
   if python3 - "$scenario" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as handle:
     scenario = json.load(handle)
-raise SystemExit(0 if scenario.get("product_only") else 1)
+raise SystemExit(0 if scenario.get("product_only") or scenario.get("leaf_only") else 1)
 PY
   then
-    echo "SKIP $name (product-only scenario)"
+    echo "SKIP $name (product-only or leaf-only scenario)"
     skipped=$((skipped + 1))
     continue
   fi

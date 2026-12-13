@@ -358,14 +358,11 @@ func (rt *Runtime) LANFor(ip netip.Addr) bool {
 // or a peer address (the carrier side). Anything else would let a forged
 // in-dialog request reach an arbitrary host (#42). Members are matched by their
 // configured address, the same host:port that nextHop builds, so a member named
-// by hostname works without a DNS lookup.
+// by hostname works without a DNS lookup. The match ignores case, since
+// hostnames do (#47).
 func (rt *Runtime) IsDialogDest(hostport string) bool {
-	for _, pool := range rt.Pools {
-		for _, m := range pool.Members {
-			if hostPort(m.URI) == hostport {
-				return true
-			}
-		}
+	if rt.memberNamed(hostport) != "" {
+		return true
 	}
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -451,4 +448,28 @@ func Expand(tmpl string, caps []string, m *Member) string {
 // survives a config reload.
 func (p *Pool) Order(state *State) []*Member {
 	return state.order(p)
+}
+
+// memberNamed returns the configured address of the pool member that hostport
+// names, ignoring case, or "" if none does.
+func (rt *Runtime) memberNamed(hostport string) string {
+	for _, pool := range rt.Pools {
+		for _, m := range pool.Members {
+			if hp := hostPort(m.URI); strings.EqualFold(hp, hostport) {
+				return hp
+			}
+		}
+	}
+	return ""
+}
+
+// memberAddrs lists the configured address of every pool member.
+func (rt *Runtime) memberAddrs() []string {
+	var out []string
+	for _, pool := range rt.Pools {
+		for _, m := range pool.Members {
+			out = append(out, hostPort(m.URI))
+		}
+	}
+	return out
 }

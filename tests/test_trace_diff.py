@@ -118,6 +118,12 @@ class NormaliseTests(unittest.TestCase):
         self.assertEqual(normalise_route("<sip:127.0.0.1:6060;lr=on>", None),
                          normalise_route("<sip:127.0.0.1:6060;lr>", None))
 
+    def test_rrsig_is_left_out_of_the_comparison(self):
+        # #47: the leaf's signed Record-Route matches the reference's unsigned one.
+        self.assertEqual(
+            normalise_route("<sip:127.0.0.1:6060;lr=on;rrsig=9f3ab0c1d2e3f405>", None),
+            normalise_route("<sip:127.0.0.1:6060;lr=on>", None))
+
     def test_via_count_is_compared(self):
         two_vias = INVITE.replace(
             "Via: SIP/2.0/UDP 127.0.0.1:34230;branch=z9hG4bK3fabfa82776e;rport",

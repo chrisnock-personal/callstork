@@ -159,6 +159,8 @@ def schedule_steps(
             harness.at(at, lambda: retry_until_dialog(harness, uac.reinvite))
         elif action == "in_dialog_options":
             harness.at(at, lambda: retry_until_dialog(harness, uac.in_dialog_options))
+        elif action == "forged_reinvite":
+            harness.at(at, lambda: retry_until_dialog(harness, uac.forged_reinvite))
         elif action == "pbx_bye":
             pbx = pbxes[step.get("pbx", "a")]
             harness.at(at, lambda p=pbx: p.send_bye(uac.call_id))
@@ -247,6 +249,11 @@ def evaluate(
         for method in methods:
             if method not in pbxes[key].requests_received:
                 errors.append(f"pbx_{key} did not receive {method}")
+
+    for key, methods in expected.get("pbx_not_received", {}).items():
+        for method in methods:
+            if method in pbxes[key].requests_received:
+                errors.append(f"pbx_{key} received {method}, expected none")
 
     for key, checks in expected.get("pbx_headers", {}).items():
         invites = pbxes[key].invite_headers
