@@ -366,3 +366,76 @@ func TestCallsAndLadder(t *testing.T) {
 		t.Errorf("calls without token: %d, want 401", res.Code)
 	}
 }
+
+func previewCall(t *testing.T, h http.Handler, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/test/number", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestNumberPreviewEditorSeesDigitsViewerSeesMasked(t *testing.T) {
+	snapshot := func() proxy.Snapshot { return proxy.Snapshot{} }
+	path := testFile(t, validYAML)
+	h := testHandler(t, snapshot, "secret", "editor", path, func() error { return nil })
+
+	rec := previewCall(t, h, "editor", `{"peer":"lab","number":"4123"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("editor preview: %d %s", rec.Code, rec.Body.String())
+	}
+	var full previewView
+	if err := json.Unmarshal(rec.Body.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	if full.Masked || full.Number != "4123" || full.Rule != "local" {
+		t.Errorf("editor preview = %+v, want full number and rule local", full)
+	}
+
+	rec = previewCall(t, h, "secret", `{"peer":"lab","number":"4123"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "4123") {
+		t.Errorf("viewer reply shows the full number: %s", rec.Body.String())
+	}
+	var masked previewView
+	if err := json.Unmarshal(rec.Body.Bytes(), &masked); err != nil {
+		t.Fatal(err)
+	}
+	if !masked.Masked || masked.Number != "•123" || masked.Rule != "local" {
+		t.Errorf("viewer preview = %+v, want masked number •123 and rule local", masked)
+	}
+}
+
+func TestNumberPreviewRefusesBadInput(t *testing.T) {
+	snapshot := func() proxy.Snapshot { return proxy.Snapshot{} }
+	path := testFile(t, validYAML)
+	h := testHandler(t, snapshot, "secret", "editor", path, func() error { return nil })
+
+	if rec := previewCall(t, h, "", `{"peer":"lab","number":"4123"}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d, want 401", rec.Code)
+	}
+	if rec := previewCall(t, h, "secret", `{"peer":"lab"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("no number: %d, want 400", rec.Code)
+	}
+	if rec := previewCall(t, h, "secret", `not json`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad JSON: %d, want 400", rec.Code)
+	}
+	if rec := previewCall(t, h, "secret", `{"peer":"nope","number":"4123"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("unknown peer: %d, want 422", rec.Code)
+	}
+}
+
+func TestMaskDigitsKeepsLastThree(t *testing.T) {
+	if got := maskDigits("447700900456"); got != strings.Repeat("•", 9)+"456" {
+		t.Errorf("maskDigits = %q", got)
+	}
+	if got := maskDigits("ext 12 ok"); got != "ext 12 ok" {
+		t.Errorf("short digit runs changed: %q", got)
+	}
+}

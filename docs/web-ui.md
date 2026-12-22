@@ -36,6 +36,14 @@ Read routes accept either token:
   "diagnostics": [...] }` using the same parser and checks as `callstork check`.
   Nothing is written. Warnings are reported with `ok: true`.
 - `GET /api/v1/config/history` — the last 20 Apply attempts in this process.
+- `POST /api/v1/test/number` — JSON `{ "peer": "name", "number": "digits" }`.
+  A packet-free dry run of the saved config file, the same as `callstork test`:
+  the normalised number, the rule that matched, the pool, the strategy, the
+  members, and every rule in order with the reasons it did not match. Nothing
+  is sent and nothing is changed. Viewers get the digits masked (every run of
+  four or more digits shows only its last three); editors get them in full.
+  Bad JSON or a missing field is 400, an unknown peer or a config that cannot
+  be loaded is 422.
 - `GET /api/v1/calls` — the last 50 calls that matched a rule, newest first:
   caller, number, rule, peer, result, setup time, and the members tried with
   each attempt's outcome and timing. Ladders are left out of this list.

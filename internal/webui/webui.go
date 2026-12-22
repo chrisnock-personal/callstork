@@ -14,17 +14,77 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/chrisnock-personal/callstork/internal/config"
 	"github.com/chrisnock-personal/callstork/internal/proxy"
+	"github.com/chrisnock-personal/callstork/internal/testcmd"
 )
 
 const (
-	maxConfigBytes = 1 << 20 // YAML bodies are small; refuse oversized uploads.
-	historyLimit   = 20
+	maxConfigBytes  = 1 << 20 // YAML bodies are small; refuse oversized uploads.
+	historyLimit    = 20
+	maxPreviewBytes = 4 << 10
 )
+
+type previewRequest struct {
+	Peer   string `json:"peer"`
+	Number string `json:"number"`
+}
+
+// previewView is the reply of the number preview. Only these fields leave the server.
+type previewView struct {
+	Peer       string     `json:"peer"`
+	Number     string     `json:"number"`
+	Normalised string     `json:"normalised"`
+	Rule       string     `json:"rule"`
+	Pool       string     `json:"pool"`
+	Strategy   string     `json:"strategy"`
+	RequestURI string     `json:"request_uri"`
+	Members    []string   `json:"members"`
+	Rules      []ruleView `json:"rules"`
+	Masked     bool       `json:"masked"`
+}
+
+type ruleView struct {
+	Name    string   `json:"name"`
+	Matched bool     `json:"matched"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+var digitRun = regexp.MustCompile(`[0-9]{4,}`)
+
+// maskDigits hides all but the last three digits of every run of four or more digits.
+func maskDigits(s string) string {
+	return digitRun.ReplaceAllStringFunc(s, func(run string) string {
+		return strings.Repeat("•", len(run)-3) + run[len(run)-3:]
+	})
+}
+
+func previewOf(d *testcmd.Decision, mask bool) previewView {
+	pick := func(s string) string {
+		if mask {
+			return maskDigits(s)
+		}
+		return s
+	}
+	v := previewView{
+		Peer: d.Peer, Number: pick(d.Number), Normalised: pick(d.Normalised), Rule: d.Rule,
+		Pool: d.Pool, Strategy: d.Strategy, RequestURI: pick(d.RequestURI), Masked: mask,
+		Members: append([]string{}, d.Members...), Rules: []ruleView{},
+	}
+	for _, rt := range d.Rules {
+		rv := ruleView{Name: rt.Name, Matched: rt.Matched}
+		for _, reason := range rt.Reasons {
+			rv.Reasons = append(rv.Reasons, pick(reason))
+		}
+		v.Rules = append(v.Rules, rv)
+	}
+	return v
+}
 
 // Options configures the handler. EditorToken is optional: with it unset the
 // UI is read-only. Path is the config file shown and replaced by Apply; Reload
@@ -131,6 +191,31 @@ func New(opts Options) (http.Handler, error) {
 			return
 		}
 		writeJSON(w, http.StatusOK, rec)
+	})
+	api.HandleFunc("POST /api/v1/test/number", func(w http.ResponseWriter, r *http.Request) {
+		// A packet-free dry run of one number against the saved config file. Viewers see the
+		// digits masked; editors see them in full.
+		var in previewRequest
+		body := http.MaxBytesReader(w, r.Body, maxPreviewBytes)
+		if err := json.NewDecoder(body).Decode(&in); err != nil {
+			http.Error(w, "send JSON with peer and number", http.StatusBadRequest)
+			return
+		}
+		if in.Peer == "" || in.Number == "" {
+			http.Error(w, "peer and number are required", http.StatusBadRequest)
+			return
+		}
+		rt, err := testcmd.CompileForTest(e.path)
+		if err != nil {
+			http.Error(w, "config could not be loaded for the dry run: "+err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		d, err := testcmd.Decide(rt, testcmd.Options{Number: in.Number, Peer: in.Peer})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		writeJSON(w, http.StatusOK, previewOf(d, role(r) != "editor"))
 	})
 	api.HandleFunc("PUT /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		if role(r) != "editor" {
