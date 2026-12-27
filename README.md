@@ -68,9 +68,10 @@ docs/
 - A stdlib-only Python harness that stands up two controllable fake PBX UASs
   and a UAC, captures verbatim, timestamped SIP traces, and asserts the observable outcome of a scenario, including the
   Request-URI every fake PBX receives.
-- Captured reference traces for all 31 scenarios (24 from spec §9, seven
-  added since) in both `Record-Route` modes
-  (`traces/`), plus a compile-only `sipgo` API probe documenting the stack
+- Captured reference traces for the 32 wire scenarios the Kamailio reference
+  runs (of 37 in `tests/scenarios/`; 4 `product_only` and 1 `leaf_only` are
+  skipped there), in both `Record-Route` modes (`traces/`; the two-header mode
+  has 31, with no trace for `late_2xx_after_deadline_503`), plus a compile-only `sipgo` API probe documenting the stack
   decision (`docs/probes/sipgo-compile/`).
 
 ## The `callstork` program (Phase 1, in progress)
@@ -173,7 +174,7 @@ Run the parser/message unit tests:
 python3 -m unittest discover -s tests -v
 ```
 
-Run the full 31-scenario suite against the Kamailio reference (a throwaway
+Run the reference suite (32 scenarios; product-only and leaf-only ones are skipped) against the Kamailio reference (a throwaway
 container per scenario, ports 6060/6061):
 
 ```sh

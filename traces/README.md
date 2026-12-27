@@ -1,9 +1,9 @@
 # Reference traces
 
-These are the captured outputs of all 31 scenarios in `tests/scenarios/` (24
-from spec §9 and seven added since: `test_line_fixed_target`, three
-setup-deadline scenarios, `all_members_fail_503`, `late_2xx_after_failover` and
-`late_2xx_while_ringing`) run against the Kamailio reference config, last
+These are the captured outputs of the 32 scenarios in `tests/scenarios/` that the
+Kamailio reference runs (37 in total; `product_only` and `leaf_only` ones are
+skipped). `kamailio-double/` has 31: `late_2xx_after_deadline_503` has no
+two-header trace. Run against the Kamailio reference config, last
 re-captured on 2026-11-25 after the late-2xx and `Retry-After` fixes (#1, #2).
 They were run on WSL2 with `REF_NET=pod`.
 
