@@ -5,18 +5,24 @@ Check and Apply buttons shows beside them, buttons are 40 px or taller, and an
 empty Registrations table shows a short empty state. The page is the one the Go
 test in internal/webui writes; sample data only, no server is started.
 
-    python -m pytest tests/test_webui_phone.py
+    python3 -m unittest tests/test_webui_phone.py
+
+Skipped when Playwright, Chromium or the Go toolchain is missing, so the
+harness job (which runs unittest discover) loads it without them.
 """
 
+import json
 import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
+import unittest
 
-import pytest
-
-pytest.importorskip("playwright")
-from playwright.sync_api import sync_playwright  # noqa: E402
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError as e:  # pragma: no cover - depends on the test machine
+    raise unittest.SkipTest(f"no browser test dependencies: {e}")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -35,76 +41,77 @@ SAMPLE_VIEW = {
 }
 
 
-@pytest.fixture(scope="module")
-def page_path(tmp_path_factory):
-    if shutil.which("go") is None:
-        pytest.skip("needs the Go toolchain on PATH")
-    out = tmp_path_factory.mktemp("page")
-    env = dict(os.environ, CALLSTORK_DUMP_PAGE=str(out))
-    subprocess.run(["go", "test", "-count=1", "-run", "TestPagePhoneFixes", "./internal/webui/"],
-                   cwd=ROOT, env=env, check=True, capture_output=True, timeout=300)
-    return out / "page.html"
+class WebuiPhone(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("go") is None:
+            raise unittest.SkipTest("needs the Go toolchain on PATH")
+        cls.tmp = tempfile.mkdtemp(prefix="webui-page-")
+        env = dict(os.environ, CALLSTORK_DUMP_PAGE=cls.tmp)
+        subprocess.run(["go", "test", "-count=1", "-run", "TestPagePhoneFixes", "./internal/webui/"],
+                       cwd=ROOT, env=env, check=True, capture_output=True, timeout=300)
+        cls.page_path = pathlib.Path(cls.tmp) / "page.html"
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:  # no Chromium installed
+            cls.pw.stop()
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+            raise unittest.SkipTest(f"no Chromium for the browser test: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "browser"):
+            cls.browser.close()
+            cls.pw.stop()
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _open(self, width: int):
+        page = self.browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(self.page_path.as_uri())
+        self.addCleanup(page.close)
+        return page
+
+    @staticmethod
+    def _sideways(page) -> int:
+        return page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+    def test_phone_page_and_tables_do_not_scroll_sideways(self):
+        page = self._open(390)
+        page.evaluate("show(%s)" % json.dumps(SAMPLE_VIEW))
+        self.assertLessEqual(self._sideways(page), 0, "page scrolls sideways on a phone")
+        wrapper = page.evaluate(
+            "(() => { const t = document.querySelector('#view table'); const w = t.closest('.scroll');"
+            " return w ? w.scrollWidth - w.clientWidth : -1; })()")
+        self.assertNotEqual(wrapper, -1, "table is not in a scroll box")
+
+    def test_controls_are_40px_or_taller_on_phone(self):
+        page = self._open(390)
+        for sel in ["#load", "#check", "#apply"]:
+            height = page.locator(sel).bounding_box()["height"]
+            self.assertGreaterEqual(height, 40, f"{sel} is {height}px tall")
+
+    def test_reason_shows_beside_disabled_buttons_until_token_entered(self):
+        page = self._open(390)
+        hint = page.locator("#why")
+        self.assertTrue(hint.is_visible())
+        self.assertEqual(hint.inner_text(), "Enter the editor token to check or apply a draft.")
+        self.assertTrue(page.locator("#check").is_disabled())
+        page.fill("#editor-token", "sample-editor")
+        self.assertTrue(hint.is_hidden())
+        self.assertFalse(page.locator("#apply").is_disabled())
+
+    def test_empty_registrations_has_an_empty_state(self):
+        page = self._open(1100)
+        page.evaluate("show(%s)" % json.dumps(SAMPLE_VIEW))
+        self.assertTrue(page.get_by_text("No registrations yet. They appear here once a device signs in.").is_visible())
+
+    def test_desktop_tables_still_show_their_columns(self):
+        page = self._open(1100)
+        page.evaluate("show(%s)" % json.dumps(SAMPLE_VIEW))
+        self.assertEqual(page.locator("#view table thead th").first.inner_text(), "side")
+        self.assertLessEqual(self._sideways(page), 0)
 
 
-@pytest.fixture(scope="module")
-def browser():
-    with sync_playwright() as p:
-        b = p.chromium.launch()
-        yield b
-        b.close()
-
-
-def _open(browser, width: int, path: pathlib.Path):
-    page = browser.new_page(viewport={"width": width, "height": 900})
-    page.goto(path.as_uri())
-    return page
-
-
-def _sideways(page) -> int:
-    return page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
-
-
-def test_phone_page_and_tables_do_not_scroll_sideways(browser, page_path):
-    page = _open(browser, 390, page_path)
-    page.evaluate("show(%s)" % __import__("json").dumps(SAMPLE_VIEW))
-    assert _sideways(page) <= 0, "page scrolls sideways on a phone"
-    wrapper = page.evaluate(
-        "(() => { const t = document.querySelector('#view table'); const w = t.closest('.scroll');"
-        " return w ? w.scrollWidth - w.clientWidth : -1; })()")
-    assert wrapper != -1, "table is not in a scroll box"
-    page.close()
-
-
-def test_controls_are_40px_or_taller_on_phone(browser, page_path):
-    page = _open(browser, 390, page_path)
-    for sel in ["#load", "#check", "#apply"]:
-        height = page.locator(sel).bounding_box()["height"]
-        assert height >= 40, f"{sel} is {height}px tall"
-    page.close()
-
-
-def test_reason_shows_beside_disabled_buttons_until_token_entered(browser, page_path):
-    page = _open(browser, 390, page_path)
-    hint = page.locator("#why")
-    assert hint.is_visible()
-    assert hint.inner_text() == "Enter the editor token to check or apply a draft."
-    assert page.locator("#check").is_disabled()
-    page.fill("#editor-token", "sample-editor")
-    assert hint.is_hidden()
-    assert not page.locator("#apply").is_disabled()
-    page.close()
-
-
-def test_empty_registrations_has_an_empty_state(browser, page_path):
-    page = _open(browser, 1100, page_path)
-    page.evaluate("show(%s)" % __import__("json").dumps(SAMPLE_VIEW))
-    assert page.get_by_text("No registrations yet. They appear here once a device signs in.").is_visible()
-    page.close()
-
-
-def test_desktop_tables_still_show_their_columns(browser, page_path):
-    page = _open(browser, 1100, page_path)
-    page.evaluate("show(%s)" % __import__("json").dumps(SAMPLE_VIEW))
-    assert page.locator("#view table thead th").first.inner_text() == "side"
-    assert _sideways(page) <= 0
-    page.close()
+if __name__ == "__main__":
+    unittest.main()
