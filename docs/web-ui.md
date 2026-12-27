@@ -112,6 +112,20 @@ back. Apply is serialized against SIGHUP so a reload never reads a file
 mid-replace. History is in memory only: a restart clears it, and there is no
 long-term record of who changed what.
 
+## Browser tests
+
+`tests/browser/` builds the binary, starts it on loopback with a made-up config,
+and drives the page in Chromium: tokens, every list, a call and its ladder,
+checking and applying a draft, and the apply history. It fails on unexpected
+console or page errors.
+
+```sh
+pip install pytest playwright && playwright install chromium
+CALLSTORK_REQUIRE_BROWSER=1 python3 -m pytest tests/browser
+```
+
+Without `CALLSTORK_REQUIRE_BROWSER=1` a missing browser skips the tests.
+
 ## Not in this slice
 
 A byte-for-byte SIP trace store (the ladder is built from what the proxy
