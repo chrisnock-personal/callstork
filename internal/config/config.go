@@ -60,6 +60,13 @@ type Config struct {
 	PoolsPos Pos
 }
 
+// Built-in timeouts used when neither the pool nor defaults set them. The
+// proxy uses the same values; check compares against them.
+const (
+	DefaultAttemptTimeout = 2 * time.Second
+	DefaultSetupDeadline  = 8 * time.Second
+)
+
 type Defaults struct {
 	StripPlus        Val[bool]
 	StripLeadingZero Val[bool]

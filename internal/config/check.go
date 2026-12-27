@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emiago/sipgo/sip"
 )
@@ -66,11 +67,31 @@ func (k *checker) defaults() {
 	if d.MaxForwards.Set && (d.MaxForwards.V < 1 || d.MaxForwards.V > 255) {
 		k.errf(d.MaxForwards.Pos, "defaults.max_forwards", "max_forwards must be 1 to 255, not %d", d.MaxForwards.V)
 	}
-	if d.AttemptTimeout.Set && d.SetupDeadline.Set && d.AttemptTimeout.V >= d.SetupDeadline.V {
-		k.errf(d.AttemptTimeout.Pos, "defaults.attempt_timeout",
-			"attempt_timeout (%s) must be shorter than setup_deadline (%s), or no second member is ever tried",
-			d.AttemptTimeout.V, d.SetupDeadline.V)
+	if d.AttemptTimeout.Set || d.SetupDeadline.Set {
+		// GH #57: an unset value is the built-in one, as the proxy uses it.
+		attempt := pickDuration(d.AttemptTimeout, Val[time.Duration]{}, DefaultAttemptTimeout)
+		deadline := pickDuration(d.SetupDeadline, Val[time.Duration]{}, DefaultSetupDeadline)
+		if attempt >= deadline {
+			pos := d.SetupDeadline.Pos
+			if d.AttemptTimeout.Set {
+				pos = d.AttemptTimeout.Pos
+			}
+			k.errf(pos, "defaults.attempt_timeout",
+				"attempt_timeout (%s) must be shorter than setup_deadline (%s), or no second member is ever tried",
+				attempt, deadline)
+		}
 	}
+}
+
+// pickDuration returns the pool's value, else the defaults', else the built-in one.
+func pickDuration(v, def Val[time.Duration], fallback time.Duration) time.Duration {
+	switch {
+	case v.Set:
+		return v.V
+	case def.Set:
+		return def.V
+	}
+	return fallback
 }
 
 func (k *checker) listen() {
@@ -264,20 +285,16 @@ func (k *checker) poolChecks() {
 				k.errf(f.Pos, fmt.Sprintf("%s.failover_on[%d]", path, j), "pool %q: failover_on %q is not one of transport_error, timeout, 5xx", name, f.V)
 			}
 		}
-		attempt, deadline := p.AttemptTimeout, p.SetupDeadline
-		if !attempt.Set {
-			attempt = d.AttemptTimeout
-		}
-		if !deadline.Set {
-			deadline = d.SetupDeadline
-		}
-		if attempt.Set && deadline.Set && attempt.V >= deadline.V && (p.AttemptTimeout.Set || p.SetupDeadline.Set) {
+		// GH #57: compare the values the proxy will use, built-in defaults included.
+		attempt := pickDuration(p.AttemptTimeout, d.AttemptTimeout, DefaultAttemptTimeout)
+		deadline := pickDuration(p.SetupDeadline, d.SetupDeadline, DefaultSetupDeadline)
+		if (p.AttemptTimeout.Set || p.SetupDeadline.Set) && attempt >= deadline {
 			pos := p.AttemptTimeout.Pos
 			if !p.AttemptTimeout.Set {
 				pos = p.SetupDeadline.Pos
 			}
 			k.errf(pos, path, "pool %q: attempt_timeout (%s) must be shorter than setup_deadline (%s), or no second member is ever tried",
-				name, attempt.V, deadline.V)
+				name, attempt, deadline)
 		}
 		if h := p.Health; h.Set {
 			for j, a := range h.Accept {
