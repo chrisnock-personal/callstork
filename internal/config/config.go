@@ -4,7 +4,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -172,24 +175,38 @@ var yamlLine = regexp.MustCompile(`line (\d+)`)
 
 // Parse parses config YAML from memory.
 func Parse(data []byte) (*Config, []Diag) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		line := 1
-		if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
-			// yaml.v3 counts lines from 0 in its error messages.
-			n, _ := strconv.Atoi(m[1])
-			line = n + 1
-		}
-		msg := strings.TrimPrefix(err.Error(), "yaml: ")
-		return nil, []Diag{{Severity: Error, Line: line, Col: 1, Msg: "not valid YAML: " + msg}}
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return nil, []Diag{yamlDiag(err)}
 	}
 	p := &parser{}
 	if len(doc.Content) == 0 {
 		p.errf(Pos{1, 1}, "", "the file is empty")
 		return nil, p.diags
 	}
+	// GH #56: only the first document was read before, so anything after a
+	// --- line was silently ignored. Refuse it instead.
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case err == nil:
+		p.errf(posOf(&extra), "", "the file has a second YAML document (after a --- line); keep one document and remove the rest")
+	case !errors.Is(err, io.EOF):
+		return nil, []Diag{yamlDiag(err)}
+	}
 	cfg := p.config(doc.Content[0])
 	return cfg, p.diags
+}
+
+func yamlDiag(err error) Diag {
+	line := 1
+	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+		// yaml.v3 counts lines from 0 in its error messages.
+		n, _ := strconv.Atoi(m[1])
+		line = n + 1
+	}
+	msg := strings.TrimPrefix(err.Error(), "yaml: ")
+	return Diag{Severity: Error, Line: line, Col: 1, Msg: "not valid YAML: " + msg}
 }
 
 type parser struct {
