@@ -308,6 +308,9 @@ func (k *checker) poolChecks() {
 				switch {
 				case m.Weight.V < 0:
 					k.errf(m.Weight.Pos, mpath+".weight", "pool %q: weight can't be negative", name)
+				case m.Weight.V == 0 && p.Strategy.V == "weighted":
+					// GH #55: weight 0 was treated as 1, so the member kept its full share.
+					k.errf(m.Weight.Pos, mpath+".weight", "pool %q: weight 0 would still get calls; remove the member instead", name)
 				case p.Strategy.V != "weighted":
 					k.warnf(m.Weight.Pos, mpath+".weight", "pool %q: weight is ignored by strategy %q (only weighted uses it)", name, p.Strategy.V)
 				}
