@@ -431,17 +431,23 @@ const page = `<!doctype html>
 <title>CallStork — config</title>
 <style>
 body{font:15px/1.45 system-ui,sans-serif;margin:0;padding:16px;background:#f6f4ef;color:#1f2228}
-main{max-width:1100px;margin:auto}h1{font-size:24px}h2{font-size:18px;margin-top:28px}
+main{max-width:1100px;margin:auto;box-sizing:border-box;width:100%}h1{font-size:24px}h2{font-size:18px;margin-top:28px}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #d6d0c4}
+.scroll{overflow-x:auto;max-width:100%}.scroll table{min-width:520px}
 code{font-family:ui-monospace,monospace}.up{color:#256b46}.down{color:#9d2f2f}.muted{color:#646a75}
-input{padding:7px;font:inherit;width:280px}textarea{width:100%;min-height:260px;font:12px/1.4 ui-monospace,monospace;padding:8px}
-button{padding:7px 12px;font:inherit}pre{overflow:auto;white-space:pre-wrap}
+input,textarea,select,button{font:inherit;box-sizing:border-box;max-width:100%;border:1px solid #8a8f99;border-radius:6px;background:#fff;color:#1f2228}
+input,select{padding:8px;width:280px}textarea{width:100%;min-height:260px;font:12px/1.4 ui-monospace,monospace;padding:8px}
+button{min-height:40px;padding:8px 14px;cursor:pointer}button:disabled{opacity:.6;cursor:not-allowed}
+.field{display:flex;flex-direction:column;gap:4px;margin:0 0 10px}.field label{font-size:14px;color:#646a75}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.hint{font-size:14px;color:#646a75;margin:0}
+pre{overflow:auto;white-space:pre-wrap}
+@media (max-width:560px){body{padding:12px}input,select{width:100%}.row button{flex:1 1 auto}}
 </style></head><body><main>
 <h1>CallStork — config</h1>
 <p class="muted">Read-only with the viewer token. Editing needs a separate editor token from the server.</p>
-<p><label for="token">Viewer token</label> <input id="token" type="password" autocomplete="off">
-<label for="editor-token">Editor token</label> <input id="editor-token" type="password" autocomplete="off">
-<button id="load">Load</button></p>
+<div class="field"><label for="token">Viewer token</label><input id="token" type="password" autocomplete="off"></div>
+<div class="field"><label for="editor-token">Editor token</label><input id="editor-token" type="password" autocomplete="off"></div>
+<p><button id="load">Load</button></p>
 <p id="error" class="down"></p>
 <div id="view"></div>
 <h2>Recent calls</h2>
@@ -451,7 +457,7 @@ button{padding:7px 12px;font:inherit}pre{overflow:auto;white-space:pre-wrap}
 <h2>Apply config</h2>
 <p class="muted">Check shows the same diagnostics as <code>callstork check</code>. Apply writes the file, reloads the leaf and records the result. Listen-address changes need a restart.</p>
 <textarea id="yaml" spellcheck="false"></textarea>
-<p><button id="check" disabled>Check draft</button> <button id="apply" disabled>Apply and reload</button></p>
+<div class="row"><button id="check" disabled aria-describedby="why">Check draft</button> <button id="apply" disabled aria-describedby="why">Apply and reload</button> <span id="why" class="hint">Enter the editor token to check or apply a draft.</span></div>
 <pre id="diags"></pre>
 <h2>Recent applies</h2><div id="history"></div>
 </main><script>
@@ -470,7 +476,8 @@ function table(headers, rows) {
     });
     body.appendChild(tr);
   });
-  t.appendChild(body); return t;
+  t.appendChild(body);
+  const box = el('div'); box.className = 'scroll'; box.appendChild(t); return box;
 }
 function show(s) {
   const v = $('view'); v.replaceChildren();
@@ -491,7 +498,8 @@ function show(s) {
       [m.uri, m.up ? 'up' : 'down', m.calls, m.cool_down_until || '—'])));
   });
   v.appendChild(el('h2', 'Registrations'));
-  v.appendChild(table(['peer','registrar','state','expires','last error'], s.registrations.map(r =>
+  if (!s.registrations || !s.registrations.length) v.appendChild(el('p', 'No registrations yet. They appear here once a device signs in.'));
+  else v.appendChild(table(['peer','registrar','state','expires','last error'], s.registrations.map(r =>
     [r.peer, r.registrar, r.state, r.expires || '—', r.last_error || '—'])));
 }
 function showCalls(calls) {
@@ -559,7 +567,7 @@ $('apply').addEventListener('click', async () => {
 });
 $('editor-token').addEventListener('input', () => {
   const on = $('editor-token').value.length > 0;
-  $('check').disabled = !on; $('apply').disabled = !on;
+  $('check').disabled = !on; $('apply').disabled = !on; $('why').hidden = on;
 });
 const saved = sessionStorage.getItem('callstork-token');
 if (saved) { $('token').value = saved; $('editor-token').value = sessionStorage.getItem('callstork-editor-token') || ''; refresh(); }

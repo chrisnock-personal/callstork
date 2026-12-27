@@ -142,6 +142,33 @@ func TestPageNeedsNoToken(t *testing.T) {
 	}
 }
 
+// The page is checked for the phone fixes here and in a browser by
+// tests/webui_phone.py, which reads the page this test writes when
+// CALLSTORK_DUMP_PAGE names a directory.
+func TestPagePhoneFixes(t *testing.T) {
+	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "", testFile(t, validYAML), nil)
+	rec := call(h, http.MethodGet, "/", "", "")
+	body := rec.Body.String()
+	for _, want := range []string{
+		"box.className = 'scroll'",
+		"Enter the editor token to check or apply a draft.",
+		`<label for="editor-token">Editor token</label>`,
+		"No registrations yet.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Intended YAML") {
+		t.Error("the prefilled example text is still in the page")
+	}
+	if dir := os.Getenv("CALLSTORK_DUMP_PAGE"); dir != "" {
+		if err := os.WriteFile(filepath.Join(dir, "page.html"), rec.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestValidateUsesCheckRules(t *testing.T) {
 	path := testFile(t, validYAML)
 	h := testHandler(t, func() proxy.Snapshot { return proxy.Snapshot{} }, "secret", "editor", path, func() error { return nil })
