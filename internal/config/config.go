@@ -429,8 +429,14 @@ func (p *parser) rule(n *yaml.Node, path string) Rule {
 func (p *parser) pool(n *yaml.Node, path string) Pool {
 	po := Pool{Pos: posOf(n)}
 	p.mapping(n, path, map[string]func(*yaml.Node, string){
-		"strategy":        func(v *yaml.Node, s string) { po.Strategy = p.str(v, s) },
-		"failover_on":     func(v *yaml.Node, s string) { po.FailoverOn = p.strList(v, s) },
+		"strategy": func(v *yaml.Node, s string) { po.Strategy = p.str(v, s) },
+		"failover_on": func(v *yaml.Node, s string) {
+			po.FailoverOn = p.strList(v, s)
+			// GH #58: an empty list used to turn every failover reason on.
+			if len(po.FailoverOn) == 0 && v.Kind == yaml.SequenceNode {
+				p.errf(posOf(v), s, "failover_on is empty; leave the key out to use the default (transport_error, timeout, 5xx)")
+			}
+		},
 		"attempt_timeout": func(v *yaml.Node, s string) { po.AttemptTimeout = p.duration(v, s) },
 		"setup_deadline":  func(v *yaml.Node, s string) { po.SetupDeadline = p.duration(v, s) },
 		"retry_after":     func(v *yaml.Node, s string) { po.RetryAfter = p.duration(v, s) },
