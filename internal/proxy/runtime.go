@@ -96,8 +96,8 @@ type Member struct {
 }
 
 const (
-	defaultAttempt    = 2 * time.Second
-	defaultDeadline   = 8 * time.Second
+	defaultAttempt    = config.DefaultAttemptTimeout
+	defaultDeadline   = config.DefaultSetupDeadline
 	defaultRetryAfter = 30 * time.Second
 	defaultCoolDown   = 30 * time.Second
 	defaultOptions    = 30 * time.Second
