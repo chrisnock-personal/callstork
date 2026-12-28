@@ -113,20 +113,25 @@ A scenario has:
 - `steps`: timed actions.
 - `expect`: assertions on observed final status, PBXs used, dialog, CANCEL,
   `record_routes`, in-dialog requests, and `ruri_user` (the user part every
-  initial INVITE at a PBX must carry after rewriting). Independently of
-  `expect`, every INVITE a fake PBX receives must have a Request-URI addressed
-  to that PBX's own host:port; a failover that forwards the original
-  Request-URI fails the scenario. Also: `final_after: [min, max]` (seconds
-  from start to the INVITE's final response), `final_count` (how often that
-  final arrived; above 1 means the leaf retransmitted it, i.e. our ACK was not
-  absorbed), `dialog_responses` (final status of each in-dialog request the
-  UAC sent, by method, `re-INVITE` for an in-dialog INVITE) and `pbx_received`
-  (in-dialog requests a PBX must have received; `ACK` is the ACK for a non-2xx
-  final, `ACK-2xx` the end-to-end ACK for a 2xx), and `final_headers`
-  (`{"Retry-After": "30"}`: headers the INVITE's final response must carry).
-  Also always checked: the caller must never receive a **stray 2xx**, one
-  after a non-2xx final or from a second PBX (another To tag). `--expect-record-routes N`
-  overrides only scenarios that already assert `record_routes`.
+  initial INVITE at a PBX must carry after rewriting).
+
+  Independently of `expect`, every INVITE a fake PBX receives must have a
+  Request-URI addressed to that PBX's own host:port; a failover that forwards
+  the original Request-URI fails the scenario.
+
+  Also: `final_after: [min, max]` (seconds from start to the INVITE's final
+  response), `final_count` (how often that final arrived; above 1 means the
+  leaf retransmitted it, i.e. our ACK was not absorbed), `dialog_responses`
+  (final status of each in-dialog request the UAC sent, by method, `re-INVITE`
+  for an in-dialog INVITE) and `pbx_received` (in-dialog requests a PBX must
+  have received; `ACK` is the ACK for a non-2xx final, `ACK-2xx` the end-to-end
+  ACK for a 2xx), and `final_headers` (`{"Retry-After": "30"}`: headers the
+  INVITE's final response must carry).
+
+  Also always checked: the caller must never receive a **stray 2xx**, one after
+  a non-2xx final or from a second PBX (another To tag).
+  `--expect-record-routes N` overrides only scenarios that already assert
+  `record_routes`.
 
 The UAC ACKs every non-2xx final (and each retransmission of it) with the
 response's To tag, as RFC 3261 §17.1.1 requires; `auto_ack: false` turns this
