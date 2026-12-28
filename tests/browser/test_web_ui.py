@@ -264,3 +264,51 @@ def test_editor_checks_and_applies_and_history_records_it(leaf, page):
     assert leaf["path"].read_text() == changed
     page.click("#load")
     expect(page.locator("#history")).to_contain_text("rolled back")
+
+
+def apply(page, text):
+    page.fill("#yaml", text)
+    with page.expect_response("**/api/v1/config/versions"):
+        page.click("#apply")
+
+
+def test_saved_versions_diff_and_roll_back(leaf, page):
+    sign_in(page, leaf["url"], editor=True)
+    expect(page.locator("#versions")).to_contain_text("No saved versions yet")
+
+    changed = leaf["yaml"].replace("sample-line", "sample-line-renamed")
+    apply(page, changed)
+    rows = page.locator("#versions tbody tr")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("v2 (live)")
+    expect(rows.first).to_contain_text("applied")
+    expect(rows.nth(1)).to_contain_text("found on disk")
+
+    page.get_by_role("button", name="Diff version 2").click()
+    expect(page.locator("#diff h3")).to_have_text("Version 2 vs 1")
+    expect(page.locator("#diff .down")).to_contain_text("name: sample-line")
+    expect(page.locator("#diff .up")).to_contain_text("name: sample-line-renamed")
+
+    page.click("#rollback")
+    expect(page.locator("#diff")).to_have_text("Rolled back to version 1.")
+    expect(rows).to_have_count(3)
+    expect(rows.first).to_contain_text("restored v1")
+    expect(page.locator("#yaml")).to_have_value(leaf["yaml"])
+    expect(section(page, "Rules in order")).not_to_contain_text("renamed")
+    assert leaf["path"].read_text() == leaf["yaml"]
+
+
+def test_viewer_reads_a_masked_diff_and_cannot_roll_back(leaf, page):
+    sign_in(page, leaf["url"], editor=True)
+    apply(page, leaf["yaml"].replace("sample-line", "sample-line-renamed"))
+    expect(page.locator("#versions tbody tr")).to_have_count(2)
+
+    page.fill("#editor-token", "")
+    page.click("#load")
+    page.get_by_role("button", name="Diff version 1").click()
+    expect(page.locator("#diff h3")).to_have_text("Version 1 (first saved)")
+    expect(page.locator("#diff")).to_contain_text("•••••••••123")
+    expect(page.locator("#diff")).not_to_contain_text(NUMBER)
+    expect(page.locator("#rollback")).to_have_count(0)
+    page.get_by_role("button", name="Diff version 2").click()
+    expect(page.locator("#rollback")).to_be_disabled()
