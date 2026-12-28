@@ -218,9 +218,7 @@ func New(opts Options) (http.Handler, error) {
 		writeJSON(w, http.StatusOK, previewOf(d, role(r) != "editor"))
 	})
 	api.HandleFunc("PUT /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
-		if role(r) != "editor" {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "editor token required", http.StatusForbidden)
+		if !requireEditor(w, r) {
 			return
 		}
 		data, ok := readBody(w, r)
@@ -232,9 +230,10 @@ func New(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusBadRequest, v)
 			return
 		}
-		status, result := e.apply(data, v)
+		status, result := e.apply(data, v, "")
 		writeJSON(w, status, result)
 	})
+	e.routes(api)
 	mux := http.NewServeMux()
 	// Only the JSON API needs a token. The page is static and holds no
 	// secrets; it asks the user for the tokens and sends them to the API.
@@ -245,6 +244,15 @@ func New(opts Options) (http.Handler, error) {
 		_, _ = w.Write([]byte(page))
 	})
 	return securityHeaders(mux), nil
+}
+
+func requireEditor(w http.ResponseWriter, r *http.Request) bool {
+	if role(r) == "editor" {
+		return true
+	}
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	http.Error(w, "editor token required", http.StatusForbidden)
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -283,7 +291,9 @@ func validateYAML(data []byte) validation {
 	return v
 }
 
-func (e *editor) apply(data []byte, v validation) (int, any) {
+// apply writes data to the config file and reloads. note is empty for a normal
+// Apply and says which version was restored for a roll back.
+func (e *editor) apply(data []byte, v validation, note string) (int, any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	old, err := os.ReadFile(e.path)
@@ -310,10 +320,20 @@ func (e *editor) apply(data []byte, v validation) (int, any) {
 			"ok": false, "error": detail, "diagnostics": v.Diagnostics,
 		}
 	}
-	e.add(HistoryEntry{Result: "applied", Diagnostics: v.Diagnostics})
-	return http.StatusOK, map[string]any{
-		"ok": true, "reloaded": true, "diagnostics": v.Diagnostics,
+	e.add(HistoryEntry{Result: "applied", Detail: note, Diagnostics: v.Diagnostics})
+	result := map[string]any{"ok": true, "reloaded": true, "diagnostics": v.Diagnostics}
+	// The config is live now, so failing to save a copy is only a warning.
+	if note == "" {
+		note = "applied"
 	}
+	err = e.record(old, "found on disk")
+	if err == nil {
+		err = e.record(data, note)
+	}
+	if err != nil {
+		result["warning"] = "applied, but the version was not saved: " + err.Error()
+	}
+	return http.StatusOK, result
 }
 
 // writeAtomic replaces path with data using a temp file in the same directory.
@@ -433,13 +453,14 @@ const page = `<!doctype html>
 body{font:15px/1.45 system-ui,sans-serif;margin:0;padding:16px;background:#f6f4ef;color:#1f2228}
 main{max-width:1100px;margin:auto;box-sizing:border-box;width:100%}h1{font-size:24px}h2{font-size:18px;margin-top:28px}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #d6d0c4}
-.scroll{overflow-x:auto;max-width:100%}.scroll table{min-width:520px}
+.scroll{overflow-x:auto;max-width:100%}.scroll table{min-width:520px}#versions .scroll table{min-width:0}
 code{font-family:ui-monospace,monospace}.up{color:#256b46}.down{color:#9d2f2f}.muted{color:#646a75}
 input,textarea,select,button{font:inherit;box-sizing:border-box;max-width:100%;border:1px solid #8a8f99;border-radius:6px;background:#fff;color:#1f2228}
 input,select{padding:8px;width:280px}textarea{width:100%;min-height:260px;font:12px/1.4 ui-monospace,monospace;padding:8px}
 button{min-height:40px;padding:8px 14px;cursor:pointer}button:disabled{opacity:.6;cursor:not-allowed}
 .field{display:flex;flex-direction:column;gap:4px;margin:0 0 10px}.field label{font-size:14px;color:#646a75}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.hint{font-size:14px;color:#646a75;margin:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.diff{background:#fff;border:1px solid #d6d0c4;border-radius:6px;padding:8px;font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}.hint{font-size:14px;color:#646a75;margin:0}
 pre{overflow:auto;white-space:pre-wrap}
 @media (max-width:560px){body{padding:12px}input,select{width:100%}.row button{flex:1 1 auto}}
 </style></head><body><main>
@@ -460,6 +481,10 @@ pre{overflow:auto;white-space:pre-wrap}
 <div class="row"><button id="check" disabled aria-describedby="why">Check draft</button> <button id="apply" disabled aria-describedby="why">Apply and reload</button> <span id="why" class="hint">Enter the editor token to check or apply a draft.</span></div>
 <pre id="diags"></pre>
 <h2>Recent applies</h2><div id="history"></div>
+<h2>Saved versions</h2>
+<p class="muted">Each accepted Apply is kept beside the config file, newest 200. Diff compares a version with the one before it.</p>
+<div id="versions"></div>
+<div id="diff"></div>
 </main><script>
 const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
 const $ = (id) => document.getElementById(id);
@@ -529,6 +554,7 @@ function showDiags(result) {
     out.appendChild(el('div', d.severity + ' ' + d.line + ':' + d.column + ' ' + d.path + ': ' + d.message));
   });
   if (result.error) out.appendChild(el('div', result.error));
+  if (result.warning) out.appendChild(el('div', result.warning));
   if (!out.childNodes.length && result.ok) out.appendChild(el('div', 'No problems found.'));
 }
 async function request(url, token, method, body) {
@@ -538,6 +564,53 @@ async function request(url, token, method, body) {
   let data; try { data = await res.json(); } catch (e) { data = {error: 'HTTP ' + res.status}; }
   if (!res.ok && !data.error) data.error = 'HTTP ' + res.status;
   return data;
+}
+function twoLines(main, detail) {
+  const box = el('div'); box.appendChild(el('div', main));
+  box.appendChild(el('div', detail)).className = 'muted'; return box;
+}
+async function showVersions() {
+  const out = $('versions'); out.replaceChildren(); $('diff').replaceChildren();
+  const data = await request('/api/v1/config/versions', $('token').value);
+  if (data.error) { out.appendChild(el('p', data.error)); return; }
+  if (!data.versions.length) { out.appendChild(el('p', 'No saved versions yet. The first Apply saves the config before and after.')); return; }
+  out.appendChild(table(['version','change',''], data.versions.map(v => {
+    const open = el('button', 'Diff');
+    open.setAttribute('aria-label', 'Diff version ' + v.version);
+    open.addEventListener('click', () => showVersionDiff(v.version));
+    return [twoLines('v' + v.version + (v.live ? ' (live)' : ''), v.at), twoLines(v.note, '+' + v.added + ' −' + v.removed + ' lines'), open];
+  })));
+}
+async function showVersionDiff(n) {
+  const out = $('diff'); out.replaceChildren();
+  const data = await request('/api/v1/config/versions/' + n + '/diff', $('editor-token').value || $('token').value);
+  if (data.error) { out.appendChild(el('p', data.error)); return; }
+  const head = el('div'); head.className = 'row';
+  head.appendChild(el('h3', data.from ? 'Version ' + n + ' vs ' + data.from : 'Version ' + n + ' (first saved)'));
+  if (data.from) {
+    const back = el('button', 'Roll back to ' + data.from);
+    back.id = 'rollback'; back.disabled = !$('editor-token').value;
+    back.addEventListener('click', () => rollBack(data.from, back));
+    head.appendChild(back);
+  }
+  out.appendChild(head);
+  const pre = el('pre'); pre.className = 'diff';
+  data.lines.forEach(l => {
+    const line = el('div', l.op === '@' ? l.text : l.op + ' ' + l.text);
+    line.className = l.op === '+' ? 'up' : l.op === '-' ? 'down' : '';
+    pre.appendChild(line);
+  });
+  if (!data.lines.length) pre.textContent = 'No line changes.';
+  out.appendChild(pre);
+  out.appendChild(el('p', 'Rolling back reloads the leaf without dropping calls and saves the old content as a new version.')).className = 'hint';
+}
+async function rollBack(n, button) {
+  button.disabled = true;
+  const result = await request('/api/v1/config/rollback/' + n, $('editor-token').value, 'POST');
+  showDiags(result);
+  await refresh();
+  const note = result.error || result.warning || 'Rolled back to version ' + n + '.';
+  $('diff').replaceChildren(el('p', note));
 }
 async function refresh() {
   $('error').textContent = '';
@@ -551,6 +624,7 @@ async function refresh() {
     const history = await request('/api/v1/config/history', token);
     $('history').replaceChildren(table(['at','result','detail'], (history || []).map(h =>
       [h.at, h.result, h.detail || (h.diagnostics || []).map(d => d.message).join('; ')])));
+    await showVersions();
     const calls = await request('/api/v1/calls', token);
     showCalls(calls.calls || []);
   } catch (e) { $('error').textContent = String(e); }
@@ -568,6 +642,7 @@ $('apply').addEventListener('click', async () => {
 $('editor-token').addEventListener('input', () => {
   const on = $('editor-token').value.length > 0;
   $('check').disabled = !on; $('apply').disabled = !on; $('why').hidden = on;
+  if ($('rollback')) $('rollback').disabled = !on;
 });
 const saved = sessionStorage.getItem('callstork-token');
 if (saved) { $('token').value = saved; $('editor-token').value = sessionStorage.getItem('callstork-editor-token') || ''; refresh(); }

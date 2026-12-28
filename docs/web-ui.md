@@ -36,6 +36,12 @@ Read routes accept either token:
   "diagnostics": [...] }` using the same parser and checks as `callstork check`.
   Nothing is written. Warnings are reported with `ok: true`.
 - `GET /api/v1/config/history` — the last 20 Apply attempts in this process.
+- `GET /api/v1/config/versions` — the saved versions, newest first: number,
+  time, how it was saved, lines added and removed against the one before, and
+  whether it is the one in the config file.
+- `GET /api/v1/config/versions/{version}/diff` — a line diff against the saved
+  version before it, with three lines of context. With the view token the
+  digits are masked, as in the number preview (ports are masked too).
 - `POST /api/v1/test/number` — JSON `{ "peer": "name", "number": "digits" }`.
   A packet-free dry run of the saved config file, the same as `callstork test`:
   the normalised number, the rule that matched, the pool, the strategy, the
@@ -97,6 +103,21 @@ token; it sends the tokens only to the API. Every response carries
 no-referrer` and `X-Content-Type-Options: nosniff`. Request bodies are capped at
 1 MiB.
 
+- `POST /api/v1/config/rollback/{version}` (editor token only) — validates the
+  saved YAML, then writes and reloads it the same way as `PUT`. History is not
+  edited: the restored content becomes a new version.
+
+## Saved versions
+
+After each accepted Apply or roll back, the config is saved in a directory
+beside the config file, named after it with `.versions` added (mode 0700, files
+0600). The first time, the config that was there before is saved too, and so is
+any edit made by hand since the last save, at the next Apply. A refused reload
+saves nothing. The newest 200 versions are kept; there is no age limit. The
+copies hold the same text as the config file, so protect and back them up the
+same way. If a copy cannot be saved, the Apply still counts and the reply has a
+`warning`.
+
 Secrets are never returned: a registration shows only `password_env`, the name
 of the environment variable the process reads, not its value. The snapshot
 also leaves out `last_error` details that carry credentials. The source and
@@ -109,14 +130,15 @@ Reload is the same path as SIGHUP: rules, peers, pools and registrations are
 swapped in; calls in progress finish with the old runtime. Sockets cannot
 change without a restart, and a reload that tries to is refused and rolled
 back. Apply is serialized against SIGHUP so a reload never reads a file
-mid-replace. History is in memory only: a restart clears it, and there is no
-long-term record of who changed what.
+mid-replace. The list of recent applies (including refused ones) is in memory only;
+saved versions stay on disk. Neither records who made a change.
 
 ## Browser tests
 
 `tests/browser/` builds the binary, starts it on loopback with a made-up config,
 and drives the page in Chromium: tokens, every list, a call and its ladder,
-checking and applying a draft, and the apply history. It fails on unexpected
+checking and applying a draft, the apply history, and saved versions with diff
+and roll back. It fails on unexpected
 console or page errors.
 
 ```sh
