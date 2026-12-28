@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -157,23 +158,29 @@ func newSide(ua *sipgo.UserAgent, s Socket) (side, error) {
 }
 
 // Run listens until ctx is cancelled.
+//
+// Every SIP socket is bound before registration starts, so a registrar
+// cannot be answered on a port that is still being claimed.
 func (p *Proxy) Run(ctx context.Context) error {
 	p.ctx = ctx
 	rt := p.rt.Load()
-	errc := make(chan error, 2)
 	listeners := []Socket{rt.Peer}
 	if rt.LAN.Listen != rt.Peer.Listen || rt.LAN.Transport != rt.Peer.Transport {
 		listeners = append(listeners, rt.LAN)
 	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	serve := make([]func() error, 0, len(listeners))
 	for _, s := range listeners {
-		switch s.Transport {
-		case "tls":
-			go func(s Socket) { errc <- p.srv.ListenAndServeTLS(ctx, "tcp", s.Listen, p.tlsCfg) }(s)
-		case "tcp":
-			go func(s Socket) { errc <- p.srv.ListenAndServe(ctx, "tcp", s.Listen) }(s)
-		default:
-			go func(s Socket) { errc <- p.srv.ListenAndServe(ctx, "udp", s.Listen) }(s)
+		fn, err := p.bind(sctx, s)
+		if err != nil {
+			return err
 		}
+		serve = append(serve, fn)
+	}
+	errc := make(chan error, len(serve))
+	for _, fn := range serve {
+		go func(fn func() error) { errc <- fn() }(fn)
 	}
 	p.startProbes(rt)
 	p.startRegistrations(rt)
@@ -188,6 +195,40 @@ func (p *Proxy) Run(ctx context.Context) error {
 	case err := <-errc:
 		p.ua.Close()
 		return err
+	}
+}
+
+// bind opens the socket for s now and returns the function that serves it.
+// The socket closes when ctx is done, which also ends the serve function.
+func (p *Proxy) bind(ctx context.Context, s Socket) (func() error, error) {
+	closeOnDone := func(c io.Closer) {
+		go func() {
+			<-ctx.Done()
+			_ = c.Close()
+		}()
+	}
+	switch s.Transport {
+	case "tls":
+		l, err := tls.Listen("tcp", s.Listen, p.tlsCfg)
+		if err != nil {
+			return nil, fmt.Errorf("listen tls %s: %w", s.Listen, err)
+		}
+		closeOnDone(l)
+		return func() error { return p.srv.ServeTLS(l) }, nil
+	case "tcp":
+		l, err := net.Listen("tcp", s.Listen)
+		if err != nil {
+			return nil, fmt.Errorf("listen tcp %s: %w", s.Listen, err)
+		}
+		closeOnDone(l)
+		return func() error { return p.srv.ServeTCP(l) }, nil
+	default:
+		c, err := net.ListenPacket("udp", s.Listen)
+		if err != nil {
+			return nil, fmt.Errorf("listen udp %s: %w", s.Listen, err)
+		}
+		closeOnDone(c)
+		return func() error { return p.srv.ServeUDP(c) }, nil
 	}
 }
 

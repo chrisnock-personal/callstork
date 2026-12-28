@@ -135,32 +135,22 @@ def binary(tmp_path_factory):
 
 
 def start(binary, args, env, web, log):
-    """Start callstork and wait until it listens on SIP as well as the web port.
-
-    It starts registering before the SIP socket is bound, and the registration
-    can take that port first, so that one startup failure is retried.
-    """
-    for attempt in range(5):
-        log.seek(0)
-        log.truncate()
-        proc = subprocess.Popen([str(binary), *args], env=env, stdout=log, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 20
-        while proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.2)
-            log.seek(0)
-            out = log.read()
-            if "msg=listening " in out and "callstork: listen" not in out:
-                time.sleep(0.3)
-                if proc.poll() is None:
-                    socket.create_connection(("127.0.0.1", web), timeout=1).close()
-                    return proc
-        proc.kill()
-        proc.wait()
+    """Start callstork and wait until it listens on SIP as well as the web port."""
+    proc = subprocess.Popen([str(binary), *args], env=env, stdout=log, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + 20
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
         log.seek(0)
         out = log.read()
-        if "callstork: listen" not in out or "address already in use" not in out:
-            break
-    pytest.fail("callstork did not start:\n" + out)
+        if "msg=listening " in out:
+            time.sleep(0.3)
+            if proc.poll() is None:
+                socket.create_connection(("127.0.0.1", web), timeout=1).close()
+                return proc
+    proc.kill()
+    proc.wait()
+    log.seek(0)
+    pytest.fail("callstork did not start:\n" + log.read())
 
 
 @pytest.fixture
