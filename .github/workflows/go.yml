@@ -30,7 +30,8 @@ jobs:
 
   # The web UI in Chromium against a binary built from this tree.
   browser:
-    runs-on: ubuntu-latest
+    # Playwright 1.56 cannot install Chromium on newer Ubuntu releases.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
