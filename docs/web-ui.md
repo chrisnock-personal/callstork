@@ -26,7 +26,11 @@ in `sessionStorage` for the tab and sends them as `Authorization: Bearer`.
 
 ## API
 
-Read routes accept either token:
+Read routes accept either token. Only the editor token shows numbers in full:
+with the view token, every run of four or more digits shows its last three. That
+covers the config source (ports included), diffs, apply history, the number
+preview and calls; in the running view and the calls, host and port stay
+readable. `PUT` refuses a draft that still holds masked numbers.
 
 - `GET /api/v1/config` — running listeners, peers (allowed sources and binding
   state), rules in order, pools with per-member health and answered-call counts,
@@ -40,8 +44,7 @@ Read routes accept either token:
   time, how it was saved, lines added and removed against the one before, and
   whether it is the one in the config file.
 - `GET /api/v1/config/versions/{version}/diff` — a line diff against the saved
-  version before it, with three lines of context. With the view token the
-  digits are masked, as in the number preview (ports are masked too).
+  version before it, with three lines of context.
 - `POST /api/v1/test/number` — JSON `{ "peer": "name", "number": "digits" }`.
   A packet-free dry run of the saved config file, the same as `callstork test`:
   the normalised number, the rule that matched, the pool, the strategy, the

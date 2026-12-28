@@ -12,6 +12,7 @@ skipped, unless CALLSTORK_REQUIRE_BROWSER=1, which makes that a failure.
 
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import threading
@@ -31,6 +32,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 VIEWER = "sample-viewer-token"
 EDITOR = "sample-editor-token"
 NUMBER = "447700900123"
+MASKED = "•••••••••123"
 
 CONFIG = """\
 version: 1
@@ -227,7 +229,7 @@ def test_viewer_sees_every_list_the_call_and_its_ladder(leaf, page):
     expect(section(page, "Pools")).to_contain_text("sip:127.0.0.1:")
     expect(section(page, "Registrations")).to_contain_text("sample-trunk")
 
-    expect(page.locator("#calls")).to_contain_text(NUMBER)
+    expect(page.locator("#calls")).to_contain_text(MASKED)
     expect(page.locator("#calls")).to_contain_text("rejected")
     page.locator("#calls button", has_text="sample-call").click()
     expect(page.locator("#ladder h3")).to_contain_text("sample-line")
@@ -312,3 +314,40 @@ def test_viewer_reads_a_masked_diff_and_cannot_roll_back(leaf, page):
     expect(page.locator("#rollback")).to_have_count(0)
     page.get_by_role("button", name="Diff version 2").click()
     expect(page.locator("#rollback")).to_be_disabled()
+
+
+def test_viewer_sees_masked_numbers_everywhere(leaf, page):
+    sign_in(page, leaf["url"])
+    expect(page.locator("#yaml")).to_have_value(re.compile(MASKED))
+    expect(page.locator("#yaml")).not_to_have_value(re.compile(NUMBER))
+    expect(section(page, "Rules in order")).to_contain_text(MASKED)
+    expect(page.locator("#calls")).to_contain_text(MASKED)
+    page.locator("#calls button", has_text="sample-call").click()
+    expect(page.locator("#ladder table")).to_contain_text("INVITE")
+    expect(page.locator("body")).not_to_contain_text(NUMBER)
+
+
+def test_editor_sees_full_numbers(leaf, page):
+    sign_in(page, leaf["url"], editor=True)
+    expect(page.locator("#yaml")).to_have_value(leaf["yaml"])
+    expect(section(page, "Rules in order")).to_contain_text(NUMBER)
+    expect(page.locator("#calls")).to_contain_text(NUMBER)
+
+
+def test_editor_token_entered_after_loading_brings_the_full_source(leaf, page):
+    sign_in(page, leaf["url"])
+    expect(page.locator("#yaml")).to_have_value(re.compile(MASKED))
+    page.fill("#editor-token", EDITOR)
+    page.locator("#editor-token").blur()
+    expect(page.locator("#yaml")).to_have_value(leaf["yaml"])
+
+
+def test_masked_draft_is_not_applied(leaf, page):
+    page.expected_errors = ["400"]
+    sign_in(page, leaf["url"])
+    expect(page.locator("#yaml")).to_have_value(re.compile(MASKED))
+    page.fill("#yaml", page.input_value("#yaml") + "# edited\n")
+    page.fill("#editor-token", EDITOR)
+    page.click("#apply")
+    expect(page.locator("#diags")).to_contain_text("masked numbers")
+    assert leaf["path"].read_text() == leaf["yaml"]
