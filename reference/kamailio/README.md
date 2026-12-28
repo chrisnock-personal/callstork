@@ -94,19 +94,21 @@ address/port, which keeps the fake UAC behind NAT-style source ports happy.
   passed) carries `Retry-After: 30` (`RETRY_AFTER`).
 - A late 2xx on an attempt the leaf has given up on is never relayed (spec
   §6.4): the caller would get a second, unwanted dialog. The leaf sends that
-  PBX an ACK and a BYE itself (`route[KILL_LATE_2XX]`, `t_uac_send`). Two
-  places catch it. While the call's transaction is alive, `onreply_route`
+  PBX an ACK and a BYE itself (`route[KILL_LATE_2XX]`, `t_uac_send`).
+
+  Two places catch it. While the call's transaction is alive, `onreply_route`
   checks the reply's branch against the live attempt (`$avp(cur_branch)`), a
   caller CANCEL, or a local 503 already sent (`$avp(final_sent)`: neither
   `$T_reply_code`, which is the reply's own code there, nor `t_is_canceled()`,
-  which ignores the leaf's own CANCEL, can tell). Once tm has finished with the
-  transaction it no longer matches the reply ("late reply ... terminated
-  phase") and the core would forward it along the `Via`, so `reply_route`
-  checks an `htable` entry per Call-ID: `pending` until a 2xx is relayed, then
-  that 2xx's To tag. A matching To tag is a retransmission of the winning 2xx
-  and is relayed (RFC 6026); anything else is ACKed and BYEd. With no entry
-  (expired after 5 min, or the leaf restarted) the reply is relayed as before,
-  so a restart can't hang up a good call.
+  which ignores the leaf's own CANCEL, can tell).
+
+  Once tm has finished with the transaction it no longer matches the reply
+  ("late reply ... terminated phase") and the core would forward it along the
+  `Via`, so `reply_route` checks an `htable` entry per Call-ID: `pending` until
+  a 2xx is relayed, then that 2xx's To tag. A matching To tag is a
+  retransmission of the winning 2xx and is relayed (RFC 6026); anything else is
+  ACKed and BYEd. With no entry (expired after 5 min, or the leaf restarted)
+  the reply is relayed as before, so a restart can't hang up a good call.
 - In-dialog BYE/re-INVITE/OPTIONS are loose-routed. `ds_load_update()` on BYE
   and on 2xx keeps least-calls counters from drifting.
 
