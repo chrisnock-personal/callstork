@@ -204,7 +204,7 @@ func TestSourceAndHistoryAreReadOnly(t *testing.T) {
 		Path string `json:"path"`
 		YAML string `json:"yaml"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &source); err != nil || source.YAML != validYAML || source.Path != path {
+	if err := json.Unmarshal(rec.Body.Bytes(), &source); err != nil || source.YAML != maskDigits(validYAML) || source.Path != path {
 		t.Fatalf("source: %d %s (%v)", rec.Code, rec.Body.String(), err)
 	}
 	rec = call(h, http.MethodGet, "/api/v1/config/history", "secret", "")

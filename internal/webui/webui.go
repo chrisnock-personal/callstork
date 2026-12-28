@@ -148,13 +148,20 @@ func New(opts Options) (http.Handler, error) {
 	e := &editor{path: path, reload: opts.Reload}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, opts.Snapshot())
+		snapshot := opts.Snapshot()
+		if role(r) != "editor" {
+			snapshot = maskSnapshot(snapshot)
+		}
+		writeJSON(w, http.StatusOK, snapshot)
 	})
 	api.HandleFunc("GET /api/v1/config/source", func(w http.ResponseWriter, r *http.Request) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			http.Error(w, "read config: "+err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if role(r) != "editor" {
+			data = []byte(maskDigits(string(data)))
 		}
 		writeJSON(w, http.StatusOK, struct {
 			Path string `json:"path"`
@@ -169,12 +176,23 @@ func New(opts Options) (http.Handler, error) {
 		writeJSON(w, http.StatusOK, validateYAML(data))
 	})
 	api.HandleFunc("GET /api/v1/config/history", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, e.historySnapshot())
+		entries := e.historySnapshot()
+		if role(r) != "editor" {
+			entries = maskHistory(entries)
+		}
+		writeJSON(w, http.StatusOK, entries)
 	})
 	api.HandleFunc("GET /api/v1/calls", func(w http.ResponseWriter, r *http.Request) {
 		calls := []proxy.CallRecord{}
 		if opts.Calls != nil {
 			calls = opts.Calls()
+		}
+		if role(r) != "editor" {
+			masked := make([]proxy.CallRecord, len(calls))
+			for i, c := range calls {
+				masked[i] = maskCall(c)
+			}
+			calls = masked
 		}
 		writeJSON(w, http.StatusOK, struct {
 			Calls []proxy.CallRecord `json:"calls"`
@@ -189,6 +207,9 @@ func New(opts Options) (http.Handler, error) {
 		if !ok {
 			http.Error(w, "call not found", http.StatusNotFound)
 			return
+		}
+		if role(r) != "editor" {
+			rec = maskCall(rec)
 		}
 		writeJSON(w, http.StatusOK, rec)
 	})
@@ -205,14 +226,20 @@ func New(opts Options) (http.Handler, error) {
 			http.Error(w, "peer and number are required", http.StatusBadRequest)
 			return
 		}
+		shown := func(err error) string {
+			if role(r) != "editor" {
+				return maskDigits(err.Error())
+			}
+			return err.Error()
+		}
 		rt, err := testcmd.CompileForTest(e.path)
 		if err != nil {
-			http.Error(w, "config could not be loaded for the dry run: "+err.Error(), http.StatusUnprocessableEntity)
+			http.Error(w, "config could not be loaded for the dry run: "+shown(err), http.StatusUnprocessableEntity)
 			return
 		}
 		d, err := testcmd.Decide(rt, testcmd.Options{Number: in.Number, Peer: in.Peer})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			http.Error(w, shown(err), http.StatusUnprocessableEntity)
 			return
 		}
 		writeJSON(w, http.StatusOK, previewOf(d, role(r) != "editor"))
@@ -223,6 +250,13 @@ func New(opts Options) (http.Handler, error) {
 		}
 		data, ok := readBody(w, r)
 		if !ok {
+			return
+		}
+		// A draft copied from a masked view must not replace the real numbers.
+		if current, err := os.ReadFile(e.path); err == nil && maskedRun.Match(data) && !maskedRun.Match(current) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok": false, "error": "the draft has masked numbers: select Load with the editor token entered, then edit that text",
+			})
 			return
 		}
 		v := validateYAML(data)
@@ -465,7 +499,7 @@ pre{overflow:auto;white-space:pre-wrap}
 @media (max-width:560px){body{padding:12px}input,select{width:100%}.row button{flex:1 1 auto}}
 </style></head><body><main>
 <h1>CallStork — config</h1>
-<p class="muted">Read-only with the viewer token. Editing needs a separate editor token from the server.</p>
+<p class="muted">Read-only with the viewer token, with long numbers partly hidden. Editing and full numbers need a separate editor token from the server.</p>
 <div class="field"><label for="token">Viewer token</label><input id="token" type="password" autocomplete="off"></div>
 <div class="field"><label for="editor-token">Editor token</label><input id="editor-token" type="password" autocomplete="off"></div>
 <p><button id="load">Load</button></p>
@@ -540,9 +574,24 @@ function showCalls(calls) {
               c.result, c.ms];
     })));
 }
+// read uses the editor token when there is a working one, so editors see numbers in full.
+async function read(url) {
+  const editor = $('editor-token').value;
+  if (editor) {
+    const data = await request(url, editor);
+    if (data.error !== 'HTTP 401') return data;
+  }
+  return request(url, $('token').value);
+}
+let loaded = '';
+async function showSource() {
+  const source = await read('/api/v1/config/source');
+  loaded = source.yaml || '';
+  $('yaml').value = loaded;
+}
 async function showLadder(id) {
   const out = $('ladder'); out.replaceChildren();
-  const rec = await request('/api/v1/calls/' + encodeURIComponent(id) + '/ladder', $('token').value);
+  const rec = await read('/api/v1/calls/' + encodeURIComponent(id) + '/ladder');
   if (rec.error) { out.appendChild(el('p', rec.error)); return; }
   out.appendChild(el('h3', (rec.number || 'call') + ' — ' + rec.rule + ' — ' + rec.result));
   out.appendChild(table(['at ms','from','to','message'], (rec.ladder || []).map(e =>
@@ -571,7 +620,7 @@ function twoLines(main, detail) {
 }
 async function showVersions() {
   const out = $('versions'); out.replaceChildren(); $('diff').replaceChildren();
-  const data = await request('/api/v1/config/versions', $('token').value);
+  const data = await read('/api/v1/config/versions');
   if (data.error) { out.appendChild(el('p', data.error)); return; }
   if (!data.versions.length) { out.appendChild(el('p', 'No saved versions yet. The first Apply saves the config before and after.')); return; }
   out.appendChild(table(['version','change',''], data.versions.map(v => {
@@ -583,7 +632,7 @@ async function showVersions() {
 }
 async function showVersionDiff(n) {
   const out = $('diff'); out.replaceChildren();
-  const data = await request('/api/v1/config/versions/' + n + '/diff', $('editor-token').value || $('token').value);
+  const data = await read('/api/v1/config/versions/' + n + '/diff');
   if (data.error) { out.appendChild(el('p', data.error)); return; }
   const head = el('div'); head.className = 'row';
   head.appendChild(el('h3', data.from ? 'Version ' + n + ' vs ' + data.from : 'Version ' + n + ' (first saved)'));
@@ -615,21 +664,23 @@ async function rollBack(n, button) {
 async function refresh() {
   $('error').textContent = '';
   const token = $('token').value;
+  $('ladder').replaceChildren();
   sessionStorage.setItem('callstork-token', token);
   sessionStorage.setItem('callstork-editor-token', $('editor-token').value);
   try {
-    show(await request('/api/v1/config', token));
-    const source = await request('/api/v1/config/source', token);
-    $('yaml').value = source.yaml || '';
-    const history = await request('/api/v1/config/history', token);
+    show(await read('/api/v1/config'));
+    await showSource();
+    const history = await read('/api/v1/config/history');
     $('history').replaceChildren(table(['at','result','detail'], (history || []).map(h =>
       [h.at, h.result, h.detail || (h.diagnostics || []).map(d => d.message).join('; ')])));
     await showVersions();
-    const calls = await request('/api/v1/calls', token);
+    const calls = await read('/api/v1/calls');
     showCalls(calls.calls || []);
   } catch (e) { $('error').textContent = String(e); }
 }
 $('load').addEventListener('click', refresh);
+// An untouched draft is fetched again when the editor token changes.
+$('editor-token').addEventListener('change', () => { if (loaded && $('yaml').value === loaded) showSource(); });
 $('check').addEventListener('click', async () => {
   const token = $('editor-token').value || $('token').value;
   showDiags(await request('/api/v1/config/validate', token, 'POST', $('yaml').value));
