@@ -39,6 +39,8 @@ const (
 
 // Proxy is one running leaf.
 type Proxy struct {
+	metrics metrics
+
 	rt    atomic.Pointer[Runtime]
 	state *State
 	late  *abandoned // branches we gave up on, to swallow their late 2xx
@@ -874,6 +876,7 @@ type call struct {
 	ringing  bool
 	tried    []string
 	canceled bool
+	lastLeg  string // outcome of the last member tried
 }
 
 type outcome int
@@ -899,6 +902,7 @@ func (c *call) run(number string) {
 			c.p.callEvent(c.recordID, "leaf", "caller", "", 500, result)
 		}
 		c.p.finishCall(c.recordID, result)
+		c.p.metrics.call(rule.Name, callResult(result, c.lastLeg), time.Since(c.start))
 		c.p.log.Info("call", "call_id", callID(c.req), "number", number, "rule", rule.Name,
 			"tried", strings.Join(c.tried, ","), "result", result, "ms", time.Since(c.start).Milliseconds())
 	}()
@@ -997,11 +1001,16 @@ func (c *call) build(m *Member, ruri sip.Uri) *sip.Request {
 
 // attempt sends one INVITE and follows it to an outcome: done (a final
 // response was relayed or the call ended) or next (fail over).
-func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline time.Duration, failoverOn map[string]bool) outcome {
+func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline time.Duration, failoverOn map[string]bool) (verdict outcome) {
+	reason := "" // why the call moves on, set wherever this returns next
 	leg := CallLeg{Member: m.Key, StartMs: time.Since(c.start).Milliseconds(), Outcome: "failed"}
 	defer func() {
 		leg.Ms = time.Since(c.start).Milliseconds() - leg.StartMs
 		c.p.addCallLeg(c.recordID, leg)
+		c.lastLeg = leg.Outcome
+		if verdict == next && c.rule.Pool != nil {
+			c.p.metrics.failover(c.rule.Pool.Name, m.Key, reason)
+		}
 	}()
 	c.p.callEvent(c.recordID, "leaf", m.Key, "INVITE", 0, "")
 	s := c.p.lan
@@ -1012,6 +1021,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 		c.p.log.Warn("attempt not sent", "member", m.Key, "error", err)
 		c.failMember(m)
 		if failoverOn["transport_error"] {
+			reason = "transport_error"
 			return next
 		}
 		respond(c.tx, c.req, 503, "Service Unavailable")
@@ -1112,6 +1122,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 				if code >= 500 && code < 600 && !c.ringing && failoverOn["5xx"] {
 					leg.Outcome = "failover"
 					c.p.callEvent(c.recordID, m.Key, "leaf", "", code, "trying next member")
+					reason = "5xx"
 					return next
 				}
 				leg.Outcome = "rejected"
@@ -1133,6 +1144,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			c.failMember(m)
 			if !c.ringing && failoverOn["transport_error"] {
 				leg.Outcome = "failover"
+				reason = "transport_error"
 				return next
 			}
 			respond(c.tx, c.req, 408, "Request Timeout")
@@ -1152,6 +1164,7 @@ func (c *call) attempt(out *sip.Request, m *Member, attemptTimeout, deadline tim
 			c.failMember(m)
 			if failoverOn["timeout"] {
 				leg.Outcome = "failover"
+				reason = "timeout"
 				return next
 			}
 			respond(c.tx, c.req, 408, "Request Timeout")

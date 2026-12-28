@@ -166,6 +166,23 @@ restart/reload hooks are wired up.
 Without a local Go:
 `podman run --rm -v "$PWD:/src:Z" -w /src golang:1.26-alpine go test ./...`.
 
+## Metrics
+
+`callstork run --metrics-listen 127.0.0.1:9100 config.yaml` serves Prometheus
+metrics at `/metrics`. It is off unless the option is given and has no token, so
+bind it to localhost or a monitoring network.
+
+| Metric | Labels |
+| --- | --- |
+| `callstork_member_up`, `callstork_member_calls` | `pool`, `member` |
+| `callstork_registration_state` (0 or 1) | `peer`, `state` |
+| `callstork_calls_total` | `rule`, `result` |
+| `callstork_failovers_total` | `pool`, `member`, `reason` |
+| `callstork_setup_seconds` (histogram) | none |
+
+Labels are configured names and fixed words only, never numbers or call IDs.
+Counters survive a config reload and start at zero after a restart.
+
 ## Quick start
 
 Run the parser/message unit tests:

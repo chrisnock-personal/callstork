@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,8 @@ const usage = `Usage:
   callstork test [--scenarios dir] [--harness path] [--out dir]
                  [--lan-port port] [--binary path] <config.yaml>
   callstork run [--trace] [--web-listen addr] [--web-token-env NAME]
-                [--web-editor-token-env NAME] <config.yaml>
+                [--web-editor-token-env NAME] [--metrics-listen addr]
+                <config.yaml>
   callstork version
 
 check validates a config file and reports every problem as
@@ -61,6 +63,9 @@ credentials; use it only for short local debugging sessions.
 It requires a bearer token from the environment variable named by
 --web-token-env (default CALLSTORK_UI_TOKEN); without one, run refuses to
 start the UI. The UI is disabled unless --web-listen is given.
+
+--metrics-listen serves Prometheus metrics at /metrics on addr, without a
+token: bind it to localhost or a monitoring network. It is off unless given.
 `
 
 func main() {
@@ -276,6 +281,7 @@ func serve(args []string, stderr io.Writer) int {
 	webListen := fs.String("web-listen", "", "listen address for the web UI (empty disables it)")
 	webTokenEnv := fs.String("web-token-env", "CALLSTORK_UI_TOKEN", "environment variable holding the web UI view bearer token")
 	webEditorEnv := fs.String("web-editor-token-env", "CALLSTORK_UI_EDITOR_TOKEN", "environment variable holding the web UI edit bearer token (empty disables editing)")
+	metricsListen := fs.String("metrics-listen", "", "listen address for /metrics, unauthenticated: use localhost or a monitoring network (empty disables it)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -365,6 +371,21 @@ func serve(args []string, stderr io.Writer) int {
 		}()
 		log.Info("web UI listening", "address", *webListen)
 	}
+	if *metricsListen != "" {
+		ln, err := net.Listen("tcp", *metricsListen)
+		if err != nil {
+			fmt.Fprintf(stderr, "callstork: metrics %s: %v\n", *metricsListen, err)
+			return 1
+		}
+		srv := &http.Server{Handler: metricsHandler(p.WriteMetrics), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		defer srv.Close()
+		go func() {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics stopped", "error", err)
+			}
+		}()
+		log.Info("metrics listening", "address", ln.Addr().String())
+	}
 	if err := p.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "callstork: %v\n", err)
 		return 1
@@ -377,4 +398,17 @@ func serve(args []string, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// metricsHandler serves GET /metrics and nothing else.
+func metricsHandler(write func(io.Writer)) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		// Buffered so a slow reader never holds the proxy's locks.
+		var b bytes.Buffer
+		write(&b)
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write(b.Bytes())
+	})
+	return mux
 }
