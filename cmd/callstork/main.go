@@ -370,6 +370,10 @@ func serve(args []string, stderr io.Writer) int {
 			}
 		}()
 		log.Info("web UI listening", "address", *webListen)
+		if !loopbackAddr(*webListen) {
+			log.Warn("web UI is plain HTTP and carries bearer tokens; bind it to 127.0.0.1 or a trusted network only",
+				"address", *webListen)
+		}
 	}
 	if *metricsListen != "" {
 		ln, err := net.Listen("tcp", *metricsListen)
